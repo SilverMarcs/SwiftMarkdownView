@@ -67,8 +67,8 @@ struct ContentView: View {
 | `.markdownFontSize(_ size: CGFloat)` | Body font size. Code font derives from this (one point smaller, monospaced). |
 | `.markdownCodeBlockBackground(_ color: Color)` | Fill drawn behind fenced code blocks and table cells. |
 | `.markdownCodeTheme(light: String, dark: String)` | Highlightr theme names. Resolves against the current appearance and swaps automatically on dark/light transitions. Browse names at the [highlight.js styles directory](https://github.com/highlightjs/highlight.js/tree/main/src/styles). |
-| `.markdownImageLoader(id: some Hashable & Sendable, _ loader: @Sendable (String) async -> Data?)` | Loads an embedded image's bytes from its source as written (`/tmp/shot.png`, `https://…`). Return `nil` to show the alt text. Decoded images are cached by `id` and source. See [Images](#images). |
-| `.onMarkdownImageTap(_ action: @MainActor (MarkdownImageTap) -> Void)` | Called when an image is tapped or clicked, with its gallery's `images` and the tapped one's `index` (a lone image is a gallery of one). |
+| `.markdownImageLoader(id: some Hashable & Sendable, placeholderSize: (@Sendable (MarkdownImage) -> CGSize?)? = nil, _ loader: @Sendable (String) async -> Data?)` | Loads an embedded image's bytes from its source as written (`/tmp/shot.png`, `https://…`). Return `nil` to show the alt text. Decoded images are cached by `id` and source. `placeholderSize` gives sizes known before loading. See [Images](#images). |
+| `.onMarkdownImageTap(_ action: @MainActor (MarkdownImageTap) -> Void)` | Called when an image is tapped or clicked, with its gallery's `images`, the tapped one's `index` (a lone image is a gallery of one) and the `sourceView` showing it. |
 | `.markdownActions(_ actions: @MainActor (MarkdownMenuTarget) -> [MarkdownAction])` | Your own items in the menus of links, images and selected text. See [Menus](#menus). |
 | `.markdownSelectionPopover()` | macOS: shows Copy and the selection's actions in a popover after selecting text. |
 
@@ -118,6 +118,12 @@ resolve against its own `id`, such as one per host or conversation, since the
 same path there can be a different file. A new loader closure with the same `id`
 doesn't reload anything. Loads stop when a view leaves the window, and failed
 images are retried when shown again after 30 seconds.
+
+When you know an image's size before it loads, such as one you draw at a fixed
+size or one whose title gives it, return it in pixels from the loader's
+`placeholderSize` so it takes its place at once instead of a placeholder that
+resizes. A tap's `sourceView` is the view showing the tapped image, to zoom from
+or to show something in its place, such as a video playing.
 
 ```swift
 SwiftMarkdownView(message.text)

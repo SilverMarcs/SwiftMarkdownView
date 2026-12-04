@@ -67,14 +67,18 @@ public struct MarkdownImageGalleryPosition: Hashable, Sendable {
 
 /// An image someone tapped or clicked, with the images shown alongside it:
 /// its gallery's, or only itself.
-public struct MarkdownImageTap: Sendable {
+public struct MarkdownImageTap: @unchecked Sendable {
     public let images: [MarkdownImage]
     /// Where the tapped image is in `images`.
     public let index: Int
+    /// The view showing the tapped image, while it's on screen: to zoom
+    /// from, or to show something in its place, such as a video playing.
+    public private(set) weak var sourceView: PlatformView?
 
-    public init(images: [MarkdownImage], index: Int) {
+    public init(images: [MarkdownImage], index: Int, sourceView: PlatformView? = nil) {
         self.images = images
         self.index = index
+        self.sourceView = sourceView
     }
 
     public var image: MarkdownImage { images[index] }

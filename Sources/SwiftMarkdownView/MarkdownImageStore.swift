@@ -14,13 +14,25 @@ typealias MarkdownImageLoader = @Sendable (String) async -> Data?
 /// same path can mean different files to loaders with different IDs.
 /// Loaders with the same ID are treated as interchangeable.
 struct MarkdownImageLoading: Equatable, @unchecked Sendable {
-    /// Hashable and Sendable, from `markdownImageLoader(id:_:)`.
+    /// Hashable and Sendable, from `markdownImageLoader(id:placeholderSize:_:)`.
     let id: AnyHashable
     let load: MarkdownImageLoader
+    /// An image's size in pixels when it's known before it loads.
+    var placeholderSize: (@Sendable (MarkdownImage) -> CGSize?)?
 
-    init(id: some Hashable & Sendable, load: @escaping MarkdownImageLoader) {
+    init(id: some Hashable & Sendable, placeholderSize: (@Sendable (MarkdownImage) -> CGSize?)? = nil, load: @escaping MarkdownImageLoader) {
         self.id = AnyHashable(id)
+        self.placeholderSize = placeholderSize
         self.load = load
+    }
+
+    /// What an image is laid out as with this loader: its size once loaded
+    /// or given ahead, or else a placeholder.
+    @MainActor func layoutState(of image: MarkdownImage) -> MarkdownImageStore.LayoutState {
+        MarkdownImageStore.shared.layoutState(
+            for: MarkdownImageKey(loaderID: id, source: image.source),
+            placeholderSize: placeholderSize?(image)
+        )
     }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
@@ -160,9 +172,11 @@ final class MarkdownImageStore {
         assets.object(forKey: CacheKey(key))
     }
 
-    func layoutState(for key: MarkdownImageKey) -> LayoutState {
+    /// A pending image with a `placeholderSize` is laid out at that size.
+    func layoutState(for key: MarkdownImageKey, placeholderSize: CGSize? = nil) -> LayoutState {
         if let pixelSize = pixelSizes[key] { return .loaded(pixelSize: pixelSize) }
         if failures[key] != nil { return .failed }
+        if let placeholderSize, placeholderSize.width > 0, placeholderSize.height > 0 { return .loaded(pixelSize: placeholderSize) }
         return .pending
     }
 

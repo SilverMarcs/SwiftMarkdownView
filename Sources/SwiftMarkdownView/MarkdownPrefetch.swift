@@ -305,7 +305,7 @@ final class MarkdownPrefetcher {
         let loader = layout.imageLoader
         let key = { (block: MarkdownImageBlock) in MarkdownImageKey(loaderID: loader.id, source: block.image.source) }
         let imageBlocks = imageBlocks.filter { $0.gallery == nil }
-        let pending = Set(imageBlocks.map(key)).filter { store.layoutState(for: $0) == .pending }
+        let pending = Set(imageBlocks.filter { loader.layoutState(of: $0.image) == .pending }.map(key))
 
         if !pending.isEmpty {
             guard imageBytesLoaded < Self.imageBytesLimit else { return nil }
@@ -329,7 +329,7 @@ final class MarkdownPrefetcher {
 
         var states: [Int: MarkdownImageStore.LayoutState] = [:]
         for block in imageBlocks {
-            let state = store.layoutState(for: key(block))
+            let state = loader.layoutState(of: block.image)
             guard state != .pending else { return nil }
             states[block.id] = state
         }

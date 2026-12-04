@@ -113,13 +113,18 @@ public extension View {
     /// Loaders with the same `id` are treated as interchangeable: a new
     /// closure with an unchanged `id` doesn't reload anything.
     ///
+    /// `placeholderSize` gives an image's size in pixels when it's known
+    /// before the image loads, as for one drawn at a fixed size, so it
+    /// takes its place at once rather than resizing a placeholder.
+    ///
     /// Without a loader, http, https and data URLs are fetched with
     /// `URLSession` and other sources show their alt text.
     func markdownImageLoader(
         id: some Hashable & Sendable,
+        placeholderSize: (@Sendable (MarkdownImage) -> CGSize?)? = nil,
         _ loader: @escaping @Sendable (String) async -> Data?
     ) -> some View {
-        environment(\.markdownImageLoader, MarkdownImageLoading(id: id, load: loader))
+        environment(\.markdownImageLoader, MarkdownImageLoading(id: id, placeholderSize: placeholderSize, load: loader))
     }
 
     /// Called when someone taps or clicks an embedded image, with it and the

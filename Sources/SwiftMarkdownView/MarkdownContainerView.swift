@@ -620,7 +620,7 @@ final class MarkdownContainerView: PlatformView {
     /// its size is known, a placeholder until then, or a row with its label
     /// if it can't load.
     private func layoutSize(of imageBlock: MarkdownImageBlock, availableWidth: CGFloat) -> CGSize {
-        let state = MarkdownImageStore.shared.layoutState(for: imageKey(imageBlock.image.source))
+        let state = imageLoader.layoutState(of: imageBlock.image)
         // A gallery's size doesn't change as its images load.
         if imageBlock.gallery == nil {
             imageLayoutStates[imageBlock.id] = state
@@ -645,8 +645,9 @@ final class MarkdownContainerView: PlatformView {
             guard let self, let onImageTap else { return }
             let blocks = textView.markdownLayoutManager.imageBlocks
             guard let block = blocks.first(where: { $0.id == id }) else { return }
+            let sourceView = imageViews[id]
             guard let gallery = block.gallery else {
-                onImageTap(MarkdownImageTap(images: [block.image], index: 0))
+                onImageTap(MarkdownImageTap(images: [block.image], index: 0, sourceView: sourceView))
                 return
             }
             let firstID = block.id - gallery.index
@@ -654,7 +655,7 @@ final class MarkdownContainerView: PlatformView {
                 blocks.first { $0.id == galleryID }?.image
             }
             guard images.count == gallery.count else { return }
-            onImageTap(MarkdownImageTap(images: images, index: gallery.index))
+            onImageTap(MarkdownImageTap(images: images, index: gallery.index, sourceView: sourceView))
         }
     }
 
@@ -760,10 +761,9 @@ final class MarkdownContainerView: PlatformView {
     /// Lays out again the images whose size is known now but wasn't when
     /// they were last laid out. Each load changes the layout at most once.
     private func relayoutStaleImages() {
-        let store = MarkdownImageStore.shared
         let staleBlocks = textView.markdownLayoutManager.imageBlocks.filter { block in
             guard block.gallery == nil, let laidOutState = imageLayoutStates[block.id] else { return false }
-            return laidOutState != store.layoutState(for: imageKey(block.image.source))
+            return laidOutState != imageLoader.layoutState(of: block.image)
         }
         relayout(staleBlocks)
     }
