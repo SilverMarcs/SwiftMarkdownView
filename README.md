@@ -69,6 +69,8 @@ struct ContentView: View {
 | `.markdownCodeTheme(light: String, dark: String)` | Highlightr theme names. Resolves against the current appearance and swaps automatically on dark/light transitions. Browse names at the [highlight.js styles directory](https://github.com/highlightjs/highlight.js/tree/main/src/styles). |
 | `.markdownImageLoader(id: some Hashable & Sendable, _ loader: @Sendable (String) async -> Data?)` | Loads an embedded image's bytes from its source as written (`/tmp/shot.png`, `https://…`). Return `nil` to show the alt text. Decoded images are cached by `id` and source. See [Images](#images). |
 | `.onMarkdownImageTap(_ action: @MainActor (MarkdownImageTap) -> Void)` | Called when an image is tapped or clicked, with its gallery's `images` and the tapped one's `index` (a lone image is a gallery of one). |
+| `.markdownActions(_ actions: @MainActor (MarkdownMenuTarget) -> [MarkdownAction])` | Your own items in the menus of links, images and selected text. See [Menus](#menus). |
+| `.markdownSelectionPopover()` | macOS: shows Copy and the selection's actions in a popover after selecting text. |
 
 The constructor's optional `onHeightChange` closure receives the measured rendered height, useful for sizing a parent container around the view.
 
@@ -130,10 +132,42 @@ SwiftMarkdownView(message.text)
 Selecting across an image copies it as Markdown (`![alt](source)`); the image's
 context menu has **Copy Image**.
 
-## Links on macOS
+## Menus
 
-Right-click a Markdown link to copy its destination with **Copy Link**. Any
-context-menu items supplied by an ancestor view remain available.
+Built in: **Copy Link** for a link (macOS), **Copy Image** for an image, and
+the platform's text menu for a selection. Any context-menu items supplied by
+an ancestor view remain available on macOS.
+
+Add your own with one modifier, called as a menu opens with what it's for:
+
+| Target | Where its actions show |
+|---|---|
+| `.link(String)` | A link's context menu on macOS, ahead of Copy Link. The destination is as written: a URL or a path. |
+| `.image(MarkdownImage)` | An image's context menu, ahead of Copy Image. |
+| `.selection(String)` | After Copy in the selection's menu on iOS, and in the context menu and selection popover on macOS. The selection is cleared before the action runs. |
+
+```swift
+SwiftMarkdownView(text)
+    .markdownActions { target in
+        switch target {
+        case .link(let link):
+            guard let url = URL(string: link) else { return [] }
+            return [MarkdownAction("Open in Default Browser", systemImage: "safari") {
+                NSWorkspace.shared.open(url)
+            }]
+        case .selection(let text):
+            return [MarkdownAction("Quote", systemImage: "quote.opening") { quote(text) }]
+        case .image:
+            return []
+        }
+    }
+```
+
+Apply it more than once to offer more; each target's actions are listed in
+the order the modifiers are written. Since it runs as the menu opens, an action
+can depend on the app's state at that moment; return none to leave it out.
+
+## Links
 
 Markdown links use SwiftUI's environment `openURL` action. By default, macOS opens
 the destination with the system handler. Override the action on the view or an

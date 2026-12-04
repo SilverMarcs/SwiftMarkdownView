@@ -46,9 +46,10 @@ final class MarkdownContainerView: PlatformView {
         }
     }
 
-    var selectionActions: [MarkdownSelectionAction] {
-        get { textView.selectionActions }
-        set { textView.selectionActions = newValue }
+    /// What the text's and images' menus offer.
+    var actions: MarkdownActions {
+        get { textView.actions }
+        set { textView.actions = newValue }
     }
 
     private var imageViews: [Int: MarkdownImageView] = [:]
@@ -357,7 +358,7 @@ final class MarkdownContainerView: PlatformView {
         onThemeChange = nil
         onOpenURL = nil
         onImageTap = nil
-        selectionActions = []
+        actions = .none
     }
     #endif
 
@@ -675,6 +676,10 @@ final class MarkdownContainerView: PlatformView {
                 let view = MarkdownImageView(image: imageBlock.image)
                 view.fillColor = codeBlockBackground
                 view.onTap = tapAction(forImageBlock: imageBlock.id)
+                view.menuActions = { [weak self, weak view] in
+                    guard let self, let view else { return [] }
+                    return actions(.image(view.image))
+                }
                 view.isHidden = true
                 addSubview(view)
                 imageViews[imageBlock.id] = view

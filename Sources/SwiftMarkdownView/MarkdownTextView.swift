@@ -116,39 +116,40 @@ final class MarkdownPlainTextView: NSTextView, NSTextViewDelegate {
         let menu = super.menu(for: event) ?? NSMenu()
         menu.allowsContextMenuPlugIns = false
 
-        var leadingItems: [NSMenuItem] = []
-        if selectedRange().length > 0 {
+        var linkItems: [NSMenuItem] = []
+        if let link {
+            linkItems = actions(.link(link)).map { $0.menuItem() }
+            let action = #selector(copyLink(_:))
+            let item = menu.items.first { $0.action == action }
+                ?? NSMenuItem(title: String(localized: "Copy Link"), action: action, keyEquivalent: "")
+            if item.menu === menu { menu.removeItem(item) }
+            // Preserve the Markdown destination, including workspace-relative paths.
+            item.target = self
+            item.representedObject = link
+            linkItems.append(item)
+        }
+
+        var selectionItems: [NSMenuItem] = []
+        let selection = selectedRange()
+        if selection.length > 0 {
             let action = #selector(copy(_:))
             let item = menu.items.first { $0.action == action }
                 ?? NSMenuItem(title: String(localized: "Copy"), action: action, keyEquivalent: "")
             if item.menu === menu { menu.removeItem(item) }
             item.target = self
-            leadingItems.append(item)
+            selectionItems.append(item)
 
-            for (index, selectionAction) in selectionActions.enumerated() {
-                let item = NSMenuItem(title: selectionAction.title, action: #selector(performSelectionAction(_:)), keyEquivalent: "")
-                item.target = self
-                item.tag = index
-                item.image = NSImage(systemSymbolName: selectionAction.systemImage, accessibilityDescription: nil)
-                leadingItems.append(item)
+            selectionItems += selectionActions(for: selection).map { $0.menuItem() }
+        }
+
+        // The link's items, then the selection's, each group set apart.
+        for group in [selectionItems, linkItems] where !group.isEmpty {
+            if menu.items.first?.isSeparatorItem == false {
+                menu.insertItem(.separator(), at: 0)
             }
-        }
-
-        if let link {
-            let action = #selector(copyLink(_:))
-            let nativeItem = menu.items.first { $0.action == action }
-            let item = nativeItem ?? NSMenuItem(title: String(localized: "Copy Link"), action: action, keyEquivalent: "")
-            // Preserve the Markdown destination, including workspace-relative paths.
-            item.target = self
-            item.representedObject = link
-            if nativeItem == nil { leadingItems.append(item) }
-        }
-
-        if !leadingItems.isEmpty, menu.items.first?.isSeparatorItem == false {
-            menu.insertItem(.separator(), at: 0)
-        }
-        for item in leadingItems.reversed() {
-            menu.insertItem(item, at: 0)
+            for item in group.reversed() {
+                menu.insertItem(item, at: 0)
+            }
         }
 
         if let ancestorMenu = markdownAncestorMenu(from: self)?.copy() as? NSMenu, !ancestorMenu.items.isEmpty {
@@ -166,24 +167,18 @@ final class MarkdownPlainTextView: NSTextView, NSTextViewDelegate {
             // This copies the clicked link, even without a text selection.
             return menuItem.representedObject is String
         }
-        if menuItem.action == #selector(performSelectionAction(_:)) {
-            return selectionActions.indices.contains(menuItem.tag) && selectedRange().length > 0
-        }
         return super.validateMenuItem(menuItem)
     }
 
-    // MARK: - Selection actions
+    // MARK: - Actions
 
-    var selectionActions: [MarkdownSelectionAction] = [] {
-        didSet {
-            if selectionActions != oldValue { closeSelectionPopover() }
-        }
-    }
+    /// What the menus and the selection popover offer.
+    var actions: MarkdownActions = .none
 
     var showsSelectionPopover = false {
         didSet {
             if showsSelectionPopover {
-                MarkdownSelectionPanel.prepare(with: selectionActions)
+                MarkdownSelectionPanel.prepare()
             } else {
                 closeSelectionPopover()
             }
@@ -220,7 +215,7 @@ final class MarkdownPlainTextView: NSTextView, NSTextViewDelegate {
         let selection = selectedRange()
         guard showsSelectionPopover, selection.length > 0, window?.firstResponder === self,
               let anchor = selectionAnchor(for: selection) else { return }
-        MarkdownSelectionPanel.show(relativeTo: anchor, in: self)
+        MarkdownSelectionPanel.show(selectionActions(for: selection), relativeTo: anchor, in: self)
     }
 
     private func selectionAnchor(for selection: NSRange) -> NSRect? {
@@ -245,17 +240,14 @@ final class MarkdownPlainTextView: NSTextView, NSTextViewDelegate {
         MarkdownSelectionPanel.dismiss(for: self)
     }
 
-    @objc private func performSelectionAction(_ sender: NSMenuItem) {
-        performSelectionAction(at: sender.tag)
-    }
-
-    func performSelectionAction(at index: Int) {
-        let selection = selectedRange()
-        guard selectionActions.indices.contains(index), selection.length > 0 else { return }
-        let selectionAction = selectionActions[index]
-        let text = selectedPlainText(in: selection)
-        setSelectedRange(NSRange(location: selection.location, length: 0))
-        selectionAction.perform(text)
+    /// The selection's actions, each clearing it before it runs.
+    private func selectionActions(for selection: NSRange) -> [MarkdownAction] {
+        actions(.selection(selectedPlainText(in: selection))).map { action in
+            MarkdownAction(action.title, systemImage: action.systemImage) { [weak self] in
+                self?.setSelectedRange(NSRange(location: selection.location, length: 0))
+                action.perform()
+            }
+        }
     }
 
     /// The selection as Copy puts it on the pasteboard as plain text.
@@ -449,24 +441,20 @@ final class MarkdownPlainTextView: UITextView, UITextViewDelegate {
         ]]
     }
 
-    // MARK: - Selection action
+    // MARK: - Actions
 
-    /// Offered in the selection's menu, after Copy.
-    var selectionActions: [MarkdownSelectionAction] = []
+    /// What the selection's menu offers after Copy.
+    var actions: MarkdownActions = .none
 
     func textView(_ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
-        guard !selectionActions.isEmpty, range.length > 0 else { return nil }
-        let actions = selectionActions.map { selectionAction in
-            UIAction(
-                title: selectionAction.title,
-                image: UIImage(systemName: selectionAction.systemImage)
-            ) { [weak self] _ in
-                guard let self else { return }
-                let text = selectedPlainText(in: range)
-                selectedRange = NSRange(location: range.location, length: 0)
-                selectionAction.perform(text)
-            }
+        guard range.length > 0 else { return nil }
+        let actions = actions(.selection(selectedPlainText(in: range))).map { action in
+            MarkdownAction(action.title, systemImage: action.systemImage) { [weak self] in
+                self?.selectedRange = NSRange(location: range.location, length: 0)
+                action.perform()
+            }.uiAction()
         }
+        guard !actions.isEmpty else { return nil }
         var elements = suggestedActions
         let copyGroup = elements.firstIndex { ($0 as? UIMenu)?.identifier == .standardEdit }
         elements.insert(contentsOf: actions, at: copyGroup.map { $0 + 1 } ?? 0)

@@ -15,6 +15,7 @@ final class MarkdownSelectionPanel: NSPanel {
     private weak var source: MarkdownPlainTextView?
     private let row = NSStackView()
     private var commands: [Command] = []
+    private var actions: [MarkdownAction] = []
     private var rowSize = NSSize.zero
     private var eventMonitor: Any?
     private var observers: [NSObjectProtocol] = []
@@ -41,24 +42,25 @@ final class MarkdownSelectionPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 
     /// Prepare the first row after the reply is configured, ahead of mouse-up.
-    static func prepare(with actions: [MarkdownSelectionAction]) {
+    static func prepare() {
         guard shared == nil, !scheduledPreparation else { return }
         scheduledPreparation = true
         DispatchQueue.main.async {
             guard shared == nil else { return }
             let panel = MarkdownSelectionPanel()
-            panel.updateCommands(actions)
+            panel.updateCommands([])
             shared = panel
         }
     }
 
-    static func show(relativeTo rect: NSRect, in textView: MarkdownPlainTextView) {
+    /// Shows Copy and `actions` for the selection in `textView`.
+    static func show(_ actions: [MarkdownAction], relativeTo rect: NSRect, in textView: MarkdownPlainTextView) {
         guard let window = textView.window, let screen = window.screen else { return }
         let panel = shared ?? MarkdownSelectionPanel()
         shared = panel
         panel.dismiss()
         panel.source = textView
-        panel.updateCommands(textView.selectionActions)
+        panel.updateCommands(actions)
 
         let anchor = window.convertToScreen(textView.convert(rect, to: nil))
         let visible = screen.visibleFrame
@@ -77,7 +79,8 @@ final class MarkdownSelectionPanel: NSPanel {
         shared.dismiss()
     }
 
-    private func updateCommands(_ actions: [MarkdownSelectionAction]) {
+    private func updateCommands(_ actions: [MarkdownAction]) {
+        self.actions = actions
         let updated = [Command(title: String(localized: "Copy"), image: "square.on.square")]
             + actions.map { Command(title: $0.title, image: $0.systemImage) }
         guard commands != updated else { return }
@@ -98,8 +101,8 @@ final class MarkdownSelectionPanel: NSPanel {
         guard let source else { return }
         if button.tag == 0 {
             source.copy(button)
-        } else {
-            source.performSelectionAction(at: button.tag - 1)
+        } else if actions.indices.contains(button.tag - 1) {
+            actions[button.tag - 1].perform()
         }
     }
 

@@ -43,6 +43,9 @@ final class MarkdownImageView: PlatformView {
         didSet { updateAccessibility() }
     }
 
+    /// What the image's context menu offers ahead of Copy Image.
+    var menuActions: (@MainActor () -> [MarkdownAction])?
+
     private var failureIcon: PlatformImageView?
     private var failureLabel: PlatformLabel?
 
@@ -227,15 +230,21 @@ final class MarkdownImageView: PlatformView {
 
     override func menu(for event: NSEvent) -> NSMenu? {
         let ancestorMenu = markdownAncestorMenu(from: self)
-        guard loadedAsset != nil else { return ancestorMenu }
+        var items = menuActions?().map { $0.menuItem() } ?? []
+        if loadedAsset != nil {
+            let item = NSMenuItem(title: String(localized: "Copy Image"), action: #selector(copyImage(_:)), keyEquivalent: "")
+            item.target = self
+            items.append(item)
+        }
+        guard !items.isEmpty else { return ancestorMenu }
 
         let menu = (ancestorMenu?.copy() as? NSMenu) ?? NSMenu()
-        let item = NSMenuItem(title: String(localized: "Copy Image"), action: #selector(copyImage(_:)), keyEquivalent: "")
-        item.target = self
         if !menu.items.isEmpty {
             menu.insertItem(.separator(), at: 0)
         }
-        menu.insertItem(item, at: 0)
+        for item in items.reversed() {
+            menu.insertItem(item, at: 0)
+        }
         return menu
     }
 
@@ -287,14 +296,14 @@ extension MarkdownImageView: UIContextMenuInteractionDelegate {
         _ interaction: UIContextMenuInteraction,
         configurationForMenuAtLocation location: CGPoint
     ) -> UIContextMenuConfiguration? {
-        guard loadedAsset != nil else { return nil }
-        return UIContextMenuConfiguration(actionProvider: { [weak self] _ in
-            UIMenu(children: [
-                UIAction(title: String(localized: "Copy Image"), image: UIImage(systemName: "doc.on.doc")) { _ in
-                    self?.copyImage()
-                }
-            ])
-        })
+        var elements: [UIMenuElement] = menuActions?().map { $0.uiAction() } ?? []
+        if loadedAsset != nil {
+            elements.append(UIAction(title: String(localized: "Copy Image"), image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
+                self?.copyImage()
+            })
+        }
+        guard !elements.isEmpty else { return nil }
+        return UIContextMenuConfiguration(actionProvider: { _ in UIMenu(children: elements) })
     }
 }
 #endif

@@ -106,7 +106,7 @@ struct MarkdownRepresentable: NSViewRepresentable {
     @Environment(\.markdownCodeTheme) private var codeTheme
     @Environment(\.markdownImageLoader) private var imageLoader
     @Environment(\.markdownImageTapAction) private var imageTapAction
-    @Environment(\.markdownSelectionActions) private var selectionActions
+    @Environment(\.markdownActions) private var actions
 
     func makeCoordinator() -> MarkdownRepresentableCoordinator {
         MarkdownRepresentableCoordinator()
@@ -161,7 +161,7 @@ struct MarkdownRepresentable: NSViewRepresentable {
     private func wireCallbacks(view: MarkdownContainerView, coordinator: MarkdownRepresentableCoordinator) {
         view.imageLoader = imageLoader
         view.onImageTap = imageTapAction?.action
-        view.selectionActions = selectionActions
+        view.actions = actions
         view.showsSelectionPopover = showsSelectionPopover
         view.onOpenURL = { [openURL] url in openURL(url) }
         let text = self.text
@@ -196,7 +196,7 @@ struct MarkdownRepresentable: UIViewRepresentable {
     @Environment(\.markdownCodeTheme) private var codeTheme
     @Environment(\.markdownImageLoader) private var imageLoader
     @Environment(\.markdownImageTapAction) private var imageTapAction
-    @Environment(\.markdownSelectionActions) private var selectionActions
+    @Environment(\.markdownActions) private var actions
 
     func makeCoordinator() -> MarkdownRepresentableCoordinator {
         MarkdownRepresentableCoordinator()
@@ -232,7 +232,7 @@ struct MarkdownRepresentable: UIViewRepresentable {
     private func wireCallbacks(view: MarkdownContainerView, coordinator: MarkdownRepresentableCoordinator) {
         view.imageLoader = imageLoader
         view.onImageTap = imageTapAction?.action
-        view.selectionActions = selectionActions
+        view.actions = actions
         let text = self.text
         let fontSize = self.fontSize
         let codeBlockBackground = self.codeBlockBackground

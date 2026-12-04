@@ -15,10 +15,13 @@ struct MarkdownLinkMenuTests {
         var quotedText: String?
         var scratchpadText: String?
         if quotingEnabled {
-            textView.selectionActions = [
-                MarkdownSelectionAction(title: "Quote", systemImage: "quote.opening") { quotedText = $0 },
-                MarkdownSelectionAction(title: "Scratchpad", systemImage: "note.text") { scratchpadText = $0 },
-            ]
+            textView.actions = .with { target in
+                guard case .selection(let text) = target else { return [] }
+                return [
+                    MarkdownAction("Quote", systemImage: "quote.opening") { quotedText = text },
+                    MarkdownAction("Scratchpad", systemImage: "note.text") { scratchpadText = text },
+                ]
+            }
         }
         let parent = try #require(textView.superview)
         let parentMenu = NSMenu()
@@ -97,6 +100,33 @@ struct MarkdownLinkMenuTests {
     }
 
     @Test
+    func linkActionsComeFirstThenCopyLinkThenTheSelection() throws {
+        let destination = "https://github.com/owner/repo/pull/12"
+        let (window, textView, event) = try transcript(link: destination)
+        defer { window.close() }
+        textView.setSelectedRange(NSRange(location: 0, length: 8))
+        var asked: String?
+        var opened = false
+        textView.actions = .with { target in
+            guard case .link(let link) = target else { return [] }
+            asked = link
+            return [MarkdownAction("Open in Browser", systemImage: "globe") { opened = true }]
+        }
+
+        let menu = try #require(textView.menu(for: event))
+        menu.update()
+
+        #expect(asked == destination)
+        let titles = menu.items.prefix(4).map { $0.isSeparatorItem ? "-" : $0.title }
+        #expect(titles == ["Open in Browser", "Copy Link", "-", "Copy"])
+        let open = menu.items[0]
+        #expect(open.isEnabled)
+        #expect(NSApplication.shared.sendAction(try #require(open.action), to: open.target, from: open))
+        #expect(opened)
+        #expect(menu.items.count { $0.action == #selector(NSText.copy(_:)) } == 1)
+    }
+
+    @Test
     func inheritedTextCommandsStillUseNativeValidation() throws {
         let (window, textView, _) = try transcript(link: "https://example.com")
         defer { window.close() }
@@ -109,6 +139,25 @@ struct MarkdownLinkMenuTests {
         menu.update()
 
         #expect(!cut.isEnabled, "A read-only transcript must not enable Cut")
+    }
+
+    @Test
+    func imageMenuOffersItsActionsAheadOfTheAncestors() throws {
+        let image = MarkdownImage(source: "/tmp/shot.png", altText: "shot", title: nil)
+        let view = MarkdownImageView(image: image)
+        var asked: MarkdownImage?
+        view.menuActions = {
+            asked = image
+            return [MarkdownAction("Reveal in Finder", systemImage: "folder") {}]
+        }
+        let event = try #require(NSEvent.mouseEvent(
+            with: .rightMouseDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+        ))
+        let menu = try #require(view.menu(for: event))
+        // Not loaded, so there's nothing to copy.
+        #expect(menu.items.map(\.title) == ["Reveal in Finder"])
+        #expect(asked == image)
     }
 
     private func transcript(link: String?) throws -> (NSWindow, MarkdownPlainTextView, NSEvent) {
