@@ -694,7 +694,7 @@ public struct MarkdownRenderer: Sendable {
     }
 
     private nonisolated func parseSegments(_ markdown: String) -> [Segment] {
-        let lines = markdown.components(separatedBy: .newlines)
+        let lines = Self.lines(of: markdown)
         var segments: [Segment] = []
         var markdownLines: [String] = []
         var index = 0
@@ -705,7 +705,7 @@ public struct MarkdownRenderer: Sendable {
                 case .markdown(let lines):
                     for block in MarkdownBlockSplitter.blocks(MarkdownBlockSplitter.separatingNumberedLists(lines)) {
                         let chunk = block.joined(separator: "\n")
-                        if !chunk.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        if !chunk.unicodeScalars.allSatisfy(CharacterSet.whitespacesAndNewlines.contains) {
                             segments.append(.markdown(chunk))
                         }
                     }
@@ -718,6 +718,12 @@ public struct MarkdownRenderer: Sendable {
 
         while index < lines.count {
             let line = lines[index]
+            // Only a line with a backtick or a pipe can start a code block or a table.
+            guard line.containsUTF8(UInt8(ascii: "`"), or: UInt8(ascii: "|")) else {
+                markdownLines.append(line)
+                index += 1
+                continue
+            }
             let trimmed = line.trimmingCharacters(in: .whitespaces)
 
             if trimmed.hasPrefix("```") {
@@ -727,7 +733,7 @@ public struct MarkdownRenderer: Sendable {
                 var codeLines: [String] = []
                 index += 1
 
-                while index < lines.count, lines[index].trimmingCharacters(in: .whitespaces) != "```" {
+                while index < lines.count, !Self.closesCodeBlock(lines[index]) {
                     codeLines.append(lines[index])
                     index += 1
                 }
@@ -808,6 +814,59 @@ public struct MarkdownRenderer: Sendable {
         return (output, blocks)
     }
 
+    /// The lines of a text, split at every newline character as
+    /// `components(separatedBy: .newlines)` splits them: U+000A to U+000D,
+    /// U+0085, U+2028 and U+2029, each on its own, so CRLF leaves an empty line.
+    nonisolated static func lines(of text: String) -> [String] {
+        let fast = text.utf8.withContiguousStorageIfAvailable { bytes -> [String] in
+            var lines: [String] = []
+            var start = 0
+            var index = 0
+            let count = bytes.count
+            while index < count {
+                let byte = bytes[index]
+                var width = 0
+                if byte >= 0x0A && byte <= 0x0D {
+                    width = 1
+                } else if byte == 0xC2, index + 1 < count, bytes[index + 1] == 0x85 {
+                    width = 2 // U+0085
+                } else if byte == 0xE2, index + 2 < count, bytes[index + 1] == 0x80, bytes[index + 2] == 0xA8 || bytes[index + 2] == 0xA9 {
+                    width = 3 // U+2028, U+2029
+                }
+                if width > 0 {
+                    lines.append(String(decoding: UnsafeBufferPointer(rebasing: bytes[start..<index]), as: UTF8.self))
+                    index += width
+                    start = index
+                } else {
+                    index += 1
+                }
+            }
+            lines.append(String(decoding: UnsafeBufferPointer(rebasing: bytes[start..<count]), as: UTF8.self))
+            return lines
+        }
+        if let fast { return fast }
+        var lines: [String] = []
+        let scalars = text.unicodeScalars
+        var start = scalars.startIndex
+        var index = start
+        while index < scalars.endIndex {
+            let value = scalars[index].value
+            let next = scalars.index(after: index)
+            if (0x0A...0x0D).contains(value) || value == 0x85 || value == 0x2028 || value == 0x2029 {
+                lines.append(String(scalars[start..<index]))
+                start = next
+            }
+            index = next
+        }
+        lines.append(String(scalars[start...]))
+        return lines
+    }
+
+    /// Whether a line is a closing fence: three backticks and whitespace.
+    private nonisolated static func closesCodeBlock(_ line: String) -> Bool {
+        line.containsUTF8(UInt8(ascii: "`")) && line.trimmingCharacters(in: .whitespaces) == "```"
+    }
+
     private nonisolated func parseCodeBlockLanguage(from trimmedFenceLine: String) -> String? {
         let languageHint = trimmedFenceLine
             .dropFirst(3)
@@ -824,6 +883,7 @@ public struct MarkdownRenderer: Sendable {
     }
 
     private nonisolated func isTableRow(_ line: String) -> Bool {
+        guard line.containsUTF8(UInt8(ascii: "|")) else { return false }
         let trimmed = line.trimmingCharacters(in: .whitespaces)
         return trimmed.contains("|") && !trimmed.hasPrefix("```")
     }

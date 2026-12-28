@@ -62,16 +62,16 @@ enum MarkdownBlockSplitter {
         var inHTMLComment = false
 
         for line in lines {
-            let isBlank = line.allSatisfy(\.isWhitespace)
-            if !isBlank, sawBlankLine, !inHTMLComment, startsTopLevelBlock(line), current.contains(where: { !$0.allSatisfy(\.isWhitespace) }) {
+            let isBlank = line.isBlankLine
+            if !isBlank, sawBlankLine, !inHTMLComment, startsTopLevelBlock(line), current.contains(where: { !$0.isBlankLine }) {
                 blocks.append(current)
                 current = []
             }
             current.append(line)
             if !isBlank {
                 sawBlankLine = false
-                if line.contains("<!--") { inHTMLComment = true }
-                if line.contains("-->") { inHTMLComment = false }
+                if line.containsUTF8(UInt8(ascii: "<")), line.contains("<!--") { inHTMLComment = true }
+                if line.containsUTF8(UInt8(ascii: ">")), line.contains("-->") { inHTMLComment = false }
             } else {
                 sawBlankLine = true
             }
@@ -93,7 +93,7 @@ enum MarkdownBlockSplitter {
         var previousIsBlank = true
 
         for line in lines {
-            let isBlank = line.allSatisfy(\.isWhitespace)
+            let isBlank = line.isBlankLine
             if !isBlank, let first = line.first, !first.isWhitespace {
                 if isListItem(line) {
                     if !inList, !previousIsBlank, let start = orderedListStart(line), start != 1 {
@@ -138,7 +138,7 @@ enum MarkdownBlockSplitter {
 
     private static func isLinkReferenceDefinition(_ line: String) -> Bool {
         let trimmed = line.drop { $0 == " " }
-        guard line.count - trimmed.count <= 3, trimmed.first == "[",
+        guard trimmed.first == "[", line.prefix(while: { $0 == " " }).count <= 3,
               let close = trimmed.firstIndex(of: "]") else { return false }
         return trimmed[trimmed.index(after: close)...].first == ":"
     }
@@ -186,4 +186,21 @@ struct MarkdownRenderedSegment: @unchecked Sendable {
     var tableLayout: MarkdownTableLayout?
     var tableColumnWidthLimits: [ClosedRange<CGFloat>] = []
     var imageBlocks: [MarkdownImageBlock] = []
+}
+
+extension String {
+    /// Whether the text's UTF-8 holds either byte: a quick check before a
+    /// slower search for something that contains it.
+    func containsUTF8(_ byte: UInt8, or other: UInt8? = nil) -> Bool {
+        let other = other ?? byte
+        return utf8.withContiguousStorageIfAvailable { $0.contains { $0 == byte || $0 == other } }
+            ?? utf8.contains { $0 == byte || $0 == other }
+    }
+
+    /// `allSatisfy(\.isWhitespace)`, answered from the first byte when it's
+    /// ASCII that isn't whitespace: a character is whitespace by its first scalar.
+    var isBlankLine: Bool {
+        if let first = utf8.first, first < 0x80, first != 0x20, !(0x09...0x0D).contains(first) { return false }
+        return allSatisfy(\.isWhitespace)
+    }
 }

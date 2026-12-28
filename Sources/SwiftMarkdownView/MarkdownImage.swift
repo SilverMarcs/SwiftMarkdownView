@@ -135,7 +135,7 @@ enum MarkdownImageSyntax {
             let line = lines[index]
 
             if let openFence = fence {
-                if line.trimmingCharacters(in: .whitespaces).hasPrefix(openFence) { fence = nil }
+                if line.containsUTF8(openFence.utf8.first!), line.trimmingCharacters(in: .whitespaces).hasPrefix(openFence) { fence = nil }
                 markdownLines.append(line)
                 index += 1
                 continue
@@ -148,12 +148,14 @@ enum MarkdownImageSyntax {
             }
 
             // A paragraph starts after a blank line or a single-line block.
-            let startsParagraph = index == 0 || isBlank(lines[index - 1])
-                || isHeading(lines[index - 1]) || isThematicBreak(lines[index - 1])
+            // Only worked out for a line that can hold images.
+            func startsParagraph() -> Bool {
+                index == 0 || isBlank(lines[index - 1]) || isHeading(lines[index - 1]) || isThematicBreak(lines[index - 1])
+            }
             // A line of images right after text, as in a caption with its image
             // on the next line, shows as a block too. Indented, it continues
             // the list item above, so it stays in it.
-            if startsParagraph || !line.hasPrefix(" "), var images = images(inLine: line) {
+            if mayHoldImages(line), startsParagraph() || !line.hasPrefix(" "), var images = images(inLine: line) {
                 var end = index + 1
                 while end < lines.count, let more = self.images(inLine: lines[end]) {
                     images += more
@@ -179,7 +181,7 @@ enum MarkdownImageSyntax {
 
     /// The images on a line made only of images and whitespace, or nil.
     static func images(inLine line: String) -> [MarkdownImage]? {
-        guard line.drop(while: { $0 == " " }).hasPrefix("![") else { return nil }
+        guard mayHoldImages(line) else { return nil }
         let characters = Array(line)
         var index = 0
         while index < characters.count, characters[index] == " " { index += 1 }
@@ -356,7 +358,13 @@ enum MarkdownImageSyntax {
         return result
     }
 
+    /// Whether a line starts like one made only of images.
+    private static func mayHoldImages(_ line: String) -> Bool {
+        line.drop(while: { $0 == " " }).hasPrefix("![")
+    }
+
     private static func fenceMarker(in line: String) -> String? {
+        guard line.containsUTF8(UInt8(ascii: "`"), or: UInt8(ascii: "~")) else { return nil }
         let trimmed = line.trimmingCharacters(in: .whitespaces)
         for marker in ["```", "~~~"] where trimmed.hasPrefix(marker) {
             return marker
@@ -365,12 +373,12 @@ enum MarkdownImageSyntax {
     }
 
     private static func isBlank(_ line: String) -> Bool {
-        line.allSatisfy(\.isWhitespace)
+        line.isBlankLine
     }
 
     private static func isHeading(_ line: String) -> Bool {
         let trimmed = line.drop { $0 == " " }
-        guard line.count - trimmed.count < 4 else { return false }
+        guard line.prefix(while: { $0 == " " }).count < 4 else { return false }
         let hashes = trimmed.prefix { $0 == "#" }
         guard (1...6).contains(hashes.count) else { return false }
         let rest = trimmed.dropFirst(hashes.count)
@@ -380,14 +388,14 @@ enum MarkdownImageSyntax {
     /// A line of `=` or `-` that would make the paragraph above it a heading.
     private static func isSetextUnderline(_ line: String) -> Bool {
         let trimmed = line.drop { $0 == " " }
-        guard line.count - trimmed.count < 4, let marker = trimmed.first, "=-".contains(marker) else { return false }
+        guard let marker = trimmed.first, "=-".contains(marker), line.prefix(while: { $0 == " " }).count < 4 else { return false }
         let run = trimmed.prefix { $0 == marker }
         return trimmed.dropFirst(run.count).allSatisfy(\.isMarkdownSpace)
     }
 
     private static func isThematicBreak(_ line: String) -> Bool {
         let trimmed = line.drop { $0 == " " }
-        guard line.count - trimmed.count < 4, let marker = trimmed.first, "-*_".contains(marker) else { return false }
+        guard let marker = trimmed.first, "-*_".contains(marker), line.prefix(while: { $0 == " " }).count < 4 else { return false }
         let characters = trimmed.filter { !$0.isMarkdownSpace }
         return characters.count >= 3 && characters.allSatisfy { $0 == marker }
     }
