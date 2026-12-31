@@ -46,6 +46,9 @@ final class MarkdownContainerView: PlatformView {
         }
     }
 
+    /// The files images give the apps they're dragged to.
+    var imageDrag: (@MainActor (MarkdownImage) -> MarkdownImageFile?)?
+
     /// What the text's and images' menus offer.
     var actions: MarkdownActions {
         get { textView.actions }
@@ -358,6 +361,7 @@ final class MarkdownContainerView: PlatformView {
         onThemeChange = nil
         onOpenURL = nil
         onImageTap = nil
+        imageDrag = nil
         actions = .none
     }
     #endif
@@ -680,6 +684,10 @@ final class MarkdownContainerView: PlatformView {
                 view.menuActions = { [weak self, weak view] in
                     guard let self, let view else { return [] }
                     return actions(.image(view.image))
+                }
+                view.dragFile = { [weak self, weak view] in
+                    guard let self, let view else { return nil }
+                    return imageDrag?(view.image)
                 }
                 view.isHidden = true
                 addSubview(view)

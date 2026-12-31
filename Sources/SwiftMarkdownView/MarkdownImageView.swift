@@ -1,4 +1,5 @@
 import Foundation
+import UniformTypeIdentifiers
 
 #if os(macOS)
 import AppKit
@@ -45,6 +46,10 @@ final class MarkdownImageView: PlatformView {
 
     /// What the image's context menu offers ahead of Copy Image.
     var menuActions: (@MainActor () -> [MarkdownAction])?
+
+    /// The file another app gets when the image is dragged there, or nil for
+    /// the image as it's shown.
+    var dragFile: (@MainActor () -> MarkdownImageFile?)?
 
     private var failureIcon: PlatformImageView?
     private var failureLabel: PlatformLabel?
@@ -213,13 +218,51 @@ final class MarkdownImageView: PlatformView {
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
+    private var mouseDownLocation: CGPoint?
+
     override func mouseDown(with event: NSEvent) {
         // Claim the click so it doesn't start a text selection underneath.
+        mouseDownLocation = event.locationInWindow
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let start = mouseDownLocation, let loadedAsset else { return }
+        let location = event.locationInWindow
+        guard hypot(location.x - start.x, location.y - start.y) >= 4 else { return }
+        mouseDownLocation = nil
+        let item = NSDraggingItem(pasteboardWriter: pasteboardWriter(for: loadedAsset))
+        item.setDraggingFrame(bounds, contents: dragImage(of: loadedAsset))
+        beginDraggingSession(with: [item], event: event, source: self)
     }
 
     override func mouseUp(with event: NSEvent) {
+        // A drag that began doesn't end in a click.
+        guard mouseDownLocation != nil else { return }
+        mouseDownLocation = nil
         guard bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
         performTap()
+    }
+
+    /// The file when there is one, which also offers the image as shown to apps
+    /// that take image data rather than files.
+    private func pasteboardWriter(for asset: MarkdownImageAsset) -> NSPasteboardWriting {
+        guard let file = dragFile?() else { return asset.platformImage }
+        let promise = MarkdownFilePromise(file: file)
+        if file.contentType.conforms(to: .image) { promise.image = asset.platformImage }
+        return promise
+    }
+
+    /// The image as it's drawn: filling the view, cropped to its shape.
+    private func dragImage(of asset: MarkdownImageAsset) -> NSImage {
+        let image = asset.cgImage
+        let size = CGSize(width: image.width, height: image.height)
+        guard bounds.width > 0, bounds.height > 0, size.width > 0, size.height > 0 else { return asset.platformImage }
+        let scale = max(bounds.width / size.width, bounds.height / size.height)
+        let crop = CGRect(
+            x: (size.width - bounds.width / scale) / 2, y: (size.height - bounds.height / scale) / 2,
+            width: bounds.width / scale, height: bounds.height / scale
+        ).integral
+        return NSImage(cgImage: image.cropping(to: crop) ?? image, size: bounds.size)
     }
 
     override func accessibilityPerformPress() -> Bool {
@@ -259,6 +302,10 @@ final class MarkdownImageView: PlatformView {
         layer.contentsGravity = .resizeAspectFill
         addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(handleTap)))
         addInteraction(UIContextMenuInteraction(delegate: self))
+        let drag = UIDragInteraction(delegate: self)
+        // Off by default on iPhone.
+        drag.isEnabled = true
+        addInteraction(drag)
         updateFill()
         updateAccessibility()
     }
@@ -291,6 +338,46 @@ final class MarkdownImageView: PlatformView {
 }
 
 #if !os(macOS)
+extension MarkdownImageView: UIDragInteractionDelegate {
+    func dragInteraction(_ interaction: UIDragInteraction, itemsForBeginning session: UIDragSession) -> [UIDragItem] {
+        guard let loadedAsset else { return [] }
+        let provider = NSItemProvider()
+        let file = dragFile?()
+        if let file {
+            provider.suggestedName = (file.name as NSString).deletingPathExtension
+            provider.registerFileRepresentation(for: file.contentType) { completionHandler in
+                // UIKit calls it once, from any thread.
+                nonisolated(unsafe) let completion = completionHandler
+                let progress = Progress(totalUnitCount: 1)
+                let task = Task {
+                    do {
+                        let url = try await file.writeToTemporaryFolder()
+                        completion(url, false, nil)
+                        try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+                    } catch {
+                        completion(nil, false, error)
+                    }
+                    progress.completedUnitCount = 1
+                }
+                progress.cancellationHandler = { task.cancel() }
+                return progress
+            }
+        }
+        // The image as shown, for apps that take images rather than files. A
+        // video's picture isn't the video, so it isn't offered in its place.
+        if file == nil || file?.contentType.conforms(to: .image) == true {
+            provider.registerObject(loadedAsset.platformImage, visibility: .all)
+        }
+        return [UIDragItem(itemProvider: provider)]
+    }
+
+    func dragInteraction(_ interaction: UIDragInteraction, previewForLifting item: UIDragItem, session: UIDragSession) -> UITargetedDragPreview? {
+        let parameters = UIDragPreviewParameters()
+        parameters.visiblePath = UIBezierPath(roundedRect: bounds, cornerRadius: layer.cornerRadius)
+        return UITargetedDragPreview(view: self, parameters: parameters)
+    }
+}
+
 extension MarkdownImageView: UIContextMenuInteractionDelegate {
     func contextMenuInteraction(
         _ interaction: UIContextMenuInteraction,
@@ -309,6 +396,55 @@ extension MarkdownImageView: UIContextMenuInteractionDelegate {
 #endif
 
 #if os(macOS)
+extension MarkdownImageView: NSDraggingSource {
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+        .copy
+    }
+}
+
+/// Promises the file, written once an app takes it, and offers the image as
+/// shown to apps that take image data.
+private final class MarkdownFilePromise: NSFilePromiseProvider, NSFilePromiseProviderDelegate {
+    let file: MarkdownImageFile
+    var image: NSImage?
+
+    init(file: MarkdownImageFile) {
+        self.file = file
+        super.init()
+        fileType = file.contentType.identifier
+        delegate = self
+    }
+
+    override func writableTypes(for pasteboard: NSPasteboard) -> [NSPasteboard.PasteboardType] {
+        super.writableTypes(for: pasteboard) + (image == nil ? [] : [.tiff])
+    }
+
+    override func pasteboardPropertyList(forType type: NSPasteboard.PasteboardType) -> Any? {
+        type == .tiff ? image?.tiffRepresentation : super.pasteboardPropertyList(forType: type)
+    }
+
+    func filePromiseProvider(_ provider: NSFilePromiseProvider, fileNameForType fileType: String) -> String {
+        file.name.isEmpty ? "Image" : file.name
+    }
+
+    func filePromiseProvider(
+        _ provider: NSFilePromiseProvider, writePromiseTo url: URL,
+        completionHandler: @escaping (Error?) -> Void
+    ) {
+        let write = file.write
+        // AppKit calls it once, from any thread.
+        nonisolated(unsafe) let completion = completionHandler
+        Task {
+            do {
+                try await write(url)
+                completion(nil)
+            } catch {
+                completion(error)
+            }
+        }
+    }
+}
+
 private typealias PlatformImageView = NSImageView
 private typealias PlatformLabel = NSTextField
 

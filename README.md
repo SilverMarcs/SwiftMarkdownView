@@ -70,6 +70,7 @@ struct ContentView: View {
 | `.markdownImageLoader(id: some Hashable & Sendable, placeholderSize: (@Sendable (MarkdownImage) -> CGSize?)? = nil, _ loader: @Sendable (String) async -> Data?)` | Loads an embedded image's bytes from its source as written (`/tmp/shot.png`, `https://…`). Return `nil` to show the alt text. Decoded images are cached by `id` and source. `placeholderSize` gives sizes known before loading. See [Images](#images). |
 | `.onMarkdownImageTap(_ action: @MainActor (MarkdownImageTap) -> Void)` | Called when an image is tapped or clicked, with its gallery's `images`, the tapped one's `index` (a lone image is a gallery of one) and the `sourceView` showing it. |
 | `.markdownActions(_ actions: @MainActor (MarkdownMenuTarget) -> [MarkdownAction])` | Your own items in the menus of links, images and selected text. See [Menus](#menus). |
+| `.markdownImageDrag(_ file: @MainActor (MarkdownImage) -> MarkdownImageFile?)` | The file an image gives another app it's dragged to, such as its original or the video it stands for, written once that app takes it. Without it, or for nil, images drag as shown. |
 | `.markdownSelectionPopover()` | macOS: shows Copy and the selection's actions in a popover after selecting text. |
 
 The constructor's optional `onHeightChange` closure receives the measured rendered height, useful for sizing a parent container around the view.

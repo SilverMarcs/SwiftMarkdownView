@@ -107,6 +107,7 @@ struct MarkdownRepresentable: NSViewRepresentable {
     @Environment(\.markdownImageLoader) private var imageLoader
     @Environment(\.markdownImageTapAction) private var imageTapAction
     @Environment(\.markdownActions) private var actions
+    @Environment(\.markdownImageDrag) private var imageDrag
 
     func makeCoordinator() -> MarkdownRepresentableCoordinator {
         MarkdownRepresentableCoordinator()
@@ -162,6 +163,7 @@ struct MarkdownRepresentable: NSViewRepresentable {
         view.imageLoader = imageLoader
         view.onImageTap = imageTapAction?.action
         view.actions = actions
+        view.imageDrag = imageDrag?.action
         view.showsSelectionPopover = showsSelectionPopover
         view.onOpenURL = { [openURL] url in openURL(url) }
         let text = self.text
@@ -197,6 +199,7 @@ struct MarkdownRepresentable: UIViewRepresentable {
     @Environment(\.markdownImageLoader) private var imageLoader
     @Environment(\.markdownImageTapAction) private var imageTapAction
     @Environment(\.markdownActions) private var actions
+    @Environment(\.markdownImageDrag) private var imageDrag
 
     func makeCoordinator() -> MarkdownRepresentableCoordinator {
         MarkdownRepresentableCoordinator()
@@ -233,6 +236,7 @@ struct MarkdownRepresentable: UIViewRepresentable {
         view.imageLoader = imageLoader
         view.onImageTap = imageTapAction?.action
         view.actions = actions
+        view.imageDrag = imageDrag?.action
         let text = self.text
         let fontSize = self.fontSize
         let codeBlockBackground = self.codeBlockBackground
