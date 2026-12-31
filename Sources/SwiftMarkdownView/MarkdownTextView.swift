@@ -83,8 +83,21 @@ final class MarkdownPlainTextView: NSTextView, NSTextViewDelegate {
         tiles.viewDidMoveToWindow()
     }
 
+    // NSTextView tries to reveal the insertion point when resized. This
+    // read-only view is measured inside a scrolling document, where doing
+    // so would scroll the entire document as new text comes into view.
+    private var resizing = false
+
+    override func scrollToVisible(_ rect: NSRect) -> Bool {
+        guard !resizing else { return false }
+        return super.scrollToVisible(rect)
+    }
+
     override func setFrameSize(_ newSize: NSSize) {
+        let wasResizing = resizing
+        resizing = true
         super.setFrameSize(newSize)
+        resizing = wasResizing
         tiles.update()
     }
 
