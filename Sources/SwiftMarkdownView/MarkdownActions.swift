@@ -6,7 +6,7 @@ public enum MarkdownMenuTarget: Sendable {
     /// A link's destination as written: a URL, or a path such as
     /// "Sources/App.swift:42".
     case link(String)
-    /// An embedded image.
+    /// An embedded image, video or recording.
     case image(MarkdownImage)
     /// The selected text, as Copy puts it on the pasteboard as plain text.
     case selection(String)
@@ -64,7 +64,8 @@ public extension View {
     /// a menu opens from what it's for:
     ///
     /// - `.link`: the context menu of a link on macOS, ahead of Copy Link.
-    /// - `.image`: the context menu of an image, ahead of Copy Image.
+    /// - `.image`: the context menu of an image, video or recording, ahead of
+    ///   Copy Image.
     /// - `.selection`: after Copy in the selection's menu on iOS, and in the
     ///   context menu and the optional selection popover on macOS. The
     ///   selection is cleared before an action runs.

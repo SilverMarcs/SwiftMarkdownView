@@ -625,8 +625,10 @@ struct MarkdownCopyPayload {
         let codeReplacements = codeBlocks.filter { $0.layout != nil }.map { code -> Replacement in
             (range: code.range, representations: { (plain: code.content, html: "<pre><code>\(htmlEscaped(code.content))</code></pre>") })
         }
-        let imageReplacements = imageBlocks.map { block -> Replacement in
-            (range: block.range, representations: { imagePasteboardRepresentations(of: block.image) })
+        let imageReplacements = imageBlocks.flatMap { block in
+            block.images.enumerated().map { offset, image -> Replacement in
+                (range: NSRange(location: block.range.location + offset, length: 1), representations: { imagePasteboardRepresentations(of: image) })
+            }
         }
         let intersectingBlocks = (tableReplacements + codeReplacements + imageReplacements).filter {
             NSIntersectionRange($0.range, selection).length > 0

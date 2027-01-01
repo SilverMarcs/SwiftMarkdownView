@@ -15,11 +15,12 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/raspu/Highlightr", from: "2.3.0"),
+        .package(url: "https://github.com/SilverMarcs/SwiftMediaViewer", from: "1.0.0"),
     ],
     targets: [
         .target(
             name: "SwiftMarkdownView",
-            dependencies: ["Highlightr"]
+            dependencies: ["Highlightr", "SwiftMediaViewer"]
         ),
         .testTarget(
             name: "SwiftMarkdownViewTests",

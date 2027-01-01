@@ -1,12 +1,7 @@
 import Foundation
 
-#if os(macOS)
-import AppKit
-#else
-import UIKit
-#endif
-
-/// An image a Markdown document embeds with `![alt](source "title")`.
+/// An image a Markdown document embeds with `![alt](source "title")`. Its
+/// source may also be a video or a recording.
 public struct MarkdownImage: Hashable, Sendable {
     /// The destination as written, without angle brackets or backslash escapes,
     /// e.g. `/tmp/shot.png` or `https://example.com/a.png`.
@@ -32,56 +27,20 @@ public struct MarkdownImage: Hashable, Sendable {
     }
 }
 
-/// An image shown as its own block, from a line made only of images.
-/// Its range is a single invisible character on a line the layout manager
-/// sizes to fit the image, where `MarkdownContainerView` overlays it.
-///
-/// Images written back to back form a gallery instead: their characters
-/// share one line, sized to fit a grid of square thumbnails.
+/// Images written back to back, or one on its own, shown as a block: each is a
+/// single invisible character on a line the layout manager sizes to fit them
+/// all, where `MarkdownContainerView` overlays them.
 public struct MarkdownImageBlock: Sendable {
     public let id: Int
+    /// One character per image.
     public let range: NSRange
-    public let image: MarkdownImage
-    /// Where the image sits in its gallery, or nil when it's shown on its own.
-    public let gallery: MarkdownImageGalleryPosition?
+    public let images: [MarkdownImage]
 
-    public init(id: Int, range: NSRange, image: MarkdownImage, gallery: MarkdownImageGalleryPosition? = nil) {
+    public init(id: Int, range: NSRange, images: [MarkdownImage]) {
         self.id = id
         self.range = range
-        self.image = image
-        self.gallery = gallery
-    }
-}
-
-/// An image's place among images written back to back, which show together
-/// as a grid of thumbnails. A gallery's blocks have consecutive IDs.
-public struct MarkdownImageGalleryPosition: Hashable, Sendable {
-    public let index: Int
-    public let count: Int
-
-    public init(index: Int, count: Int) {
-        self.index = index
-        self.count = count
-    }
-}
-
-/// An image someone tapped or clicked, with the images shown alongside it:
-/// its gallery's, or only itself.
-public struct MarkdownImageTap: @unchecked Sendable {
-    public let images: [MarkdownImage]
-    /// Where the tapped image is in `images`.
-    public let index: Int
-    /// The view showing the tapped image, while it's on screen: to zoom
-    /// from, or to show something in its place, such as a video playing.
-    public private(set) weak var sourceView: PlatformView?
-
-    public init(images: [MarkdownImage], index: Int, sourceView: PlatformView? = nil) {
         self.images = images
-        self.index = index
-        self.sourceView = sourceView
     }
-
-    public var image: MarkdownImage { images[index] }
 }
 
 // MARK: - Syntax
@@ -412,125 +371,3 @@ private extension UInt8 {
 }
 
 // MARK: - Metrics
-
-/// Sizes of image blocks. Images fit the available width without being
-/// scaled past their natural size, and very tall ones are capped.
-public enum MarkdownImageMetrics {
-    public static let cornerRadius: CGFloat = 8
-    public static let maxHeight: CGFloat = 520
-    /// Space between consecutive images in one paragraph.
-    public static let spacing: CGFloat = 8
-    /// Space between a gallery's thumbnails.
-    public static let gallerySpacing: CGFloat = 4
-    /// The largest a gallery's square thumbnails get.
-    public static let galleryMaxThumbnailSide: CGFloat = 160
-    /// Insets of the icon and text shown when an image can't load.
-    public static let failurePadding = CGSize(width: 10, height: 6)
-    public static let failureIconSpacing: CGFloat = 6
-
-    /// The size an image of `naturalSize` points is shown at.
-    public static func fittedSize(natural naturalSize: CGSize, availableWidth: CGFloat) -> CGSize {
-        guard naturalSize.width > 0, naturalSize.height > 0, availableWidth > 0 else {
-            return placeholderSize(availableWidth: availableWidth)
-        }
-        var width = min(naturalSize.width, availableWidth)
-        var height = width * naturalSize.height / naturalSize.width
-        if height > maxHeight {
-            height = maxHeight
-            width = height * naturalSize.width / naturalSize.height
-        }
-        return CGSize(width: max(1, width.rounded()), height: max(1, height.rounded()))
-    }
-
-    /// The size of an image whose dimensions aren't known yet: 16:9 at full width.
-    public static func placeholderSize(availableWidth: CGFloat) -> CGSize {
-        let width = max(availableWidth, 0)
-        let height = min(width * 9 / 16, maxHeight)
-        return CGSize(width: width.rounded(), height: height.rounded())
-    }
-
-    /// Columns in a gallery of `count` images: up to three, or two by two for four.
-    public static func galleryColumns(count: Int) -> Int {
-        count == 4 ? 2 : max(1, min(count, 3))
-    }
-
-    /// The side of a gallery's square thumbnails: as wide as its columns
-    /// fit, up to `galleryMaxThumbnailSide`.
-    public static func galleryThumbnailSide(count: Int, availableWidth: CGFloat) -> CGFloat {
-        let columns = CGFloat(galleryColumns(count: count))
-        let fitted = (max(availableWidth, 0) - gallerySpacing * (columns - 1)) / columns
-        return max(1, min(fitted, galleryMaxThumbnailSide).rounded(.down))
-    }
-
-    /// The size of a gallery's grid, which doesn't depend on its images, so
-    /// it never moves as they load.
-    public static func gallerySize(count: Int, availableWidth: CGFloat) -> CGSize {
-        let columns = galleryColumns(count: count)
-        let rows = (count + columns - 1) / columns
-        let side = galleryThumbnailSide(count: count, availableWidth: availableWidth)
-        return CGSize(
-            width: side * CGFloat(columns) + gallerySpacing * CGFloat(columns - 1),
-            height: side * CGFloat(rows) + gallerySpacing * CGFloat(max(rows - 1, 0))
-        )
-    }
-
-    /// Where a gallery image's thumbnail sits in its gallery's grid, which
-    /// starts at `origin` and is `width` wide.
-    public static func galleryThumbnailFrame(
-        at position: MarkdownImageGalleryPosition,
-        origin: CGPoint,
-        width: CGFloat
-    ) -> CGRect {
-        let columns = galleryColumns(count: position.count)
-        let side = ((width - gallerySpacing * CGFloat(columns - 1)) / CGFloat(columns)).rounded(.down)
-        let column = position.index % columns
-        let row = position.index / columns
-        return CGRect(
-            x: origin.x + CGFloat(column) * (side + gallerySpacing),
-            y: origin.y + CGFloat(row) * (side + gallerySpacing),
-            width: side,
-            height: side
-        )
-    }
-
-    /// The size of the row shown when an image can't load: a photo symbol
-    /// and its label, on one line.
-    public static func failureSize(label: String, fontSize: CGFloat, availableWidth: CGFloat) -> CGSize {
-        let font = failureFont(fontSize: fontSize)
-        // A little slack for the label's own insets, so it isn't truncated.
-        let textWidth = ceil((label as NSString).size(withAttributes: [.font: font]).width) + 4
-        let iconWidth = ceil(font.pointSize * 1.25)
-        let width = failurePadding.width * 2 + iconWidth + failureIconSpacing + textWidth
-        let height = ceil(font.ascender - font.descender + font.leading) + failurePadding.height * 2
-        return CGSize(width: min(width, max(availableWidth, 0)), height: height)
-    }
-
-    /// The size an image block takes up: the image fitted to the width once
-    /// its size is known, a placeholder until then, or a row with its label
-    /// if it can't load. A gallery image's line holds its whole gallery.
-    static func layoutSize(
-        of imageBlock: MarkdownImageBlock,
-        state: MarkdownImageStore.LayoutState,
-        displayScale: CGFloat,
-        fontSize: CGFloat,
-        availableWidth: CGFloat
-    ) -> CGSize {
-        if let gallery = imageBlock.gallery {
-            return gallerySize(count: gallery.count, availableWidth: availableWidth)
-        }
-        switch state {
-        case .loaded(let pixelSize):
-            let scale = max(displayScale, 1)
-            let naturalSize = CGSize(width: pixelSize.width / scale, height: pixelSize.height / scale)
-            return fittedSize(natural: naturalSize, availableWidth: availableWidth)
-        case .pending:
-            return placeholderSize(availableWidth: availableWidth)
-        case .failed:
-            return failureSize(label: imageBlock.image.label, fontSize: fontSize, availableWidth: availableWidth)
-        }
-    }
-
-    static func failureFont(fontSize: CGFloat) -> PlatformFont {
-        .systemFont(ofSize: fontSize - 1)
-    }
-}

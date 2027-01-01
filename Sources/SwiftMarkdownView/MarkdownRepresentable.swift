@@ -1,3 +1,4 @@
+import SwiftMediaViewer
 import SwiftUI
 
 /// Renders a Markdown view's text off the main thread, one render at a time.
@@ -104,10 +105,10 @@ struct MarkdownRepresentable: NSViewRepresentable {
     @Environment(\.markdownFontSize) private var fontSize
     @Environment(\.markdownCodeBlockBackground) private var codeBlockBackground
     @Environment(\.markdownCodeTheme) private var codeTheme
-    @Environment(\.markdownImageLoader) private var imageLoader
-    @Environment(\.markdownImageTapAction) private var imageTapAction
+    @Environment(\.markdownMediaSource) private var mediaSource
+    @Environment(\.markdownMediaLayout) private var mediaLayout
+    @Environment(\.smvTileGallery) private var gallery
     @Environment(\.markdownActions) private var actions
-    @Environment(\.markdownImageDrag) private var imageDrag
 
     func makeCoordinator() -> MarkdownRepresentableCoordinator {
         MarkdownRepresentableCoordinator()
@@ -122,7 +123,7 @@ struct MarkdownRepresentable: NSViewRepresentable {
         if let view = prefetcher.reusableView(for: request) {
             return view
         }
-        if let prepared = prefetcher.takePrepared(request, imageLoader: imageLoader) {
+        if let prepared = prefetcher.takePrepared(request, mediaSource: mediaSource, mediaLayout: mediaLayout) {
             MarkdownRenderCacheStore.shared.store(prepared.document, for: request)
             return MarkdownContainerView(prepared: prepared)
         }
@@ -160,10 +161,10 @@ struct MarkdownRepresentable: NSViewRepresentable {
     }
 
     private func wireCallbacks(view: MarkdownContainerView, coordinator: MarkdownRepresentableCoordinator) {
-        view.imageLoader = imageLoader
-        view.onImageTap = imageTapAction?.action
+        view.gallery = gallery
+        view.mediaLayout = mediaLayout
+        view.mediaSource = mediaSource
         view.actions = actions
-        view.imageDrag = imageDrag?.action
         view.showsSelectionPopover = showsSelectionPopover
         view.onOpenURL = { [openURL] url in openURL(url) }
         let text = self.text
@@ -196,10 +197,10 @@ struct MarkdownRepresentable: UIViewRepresentable {
     @Environment(\.markdownFontSize) private var fontSize
     @Environment(\.markdownCodeBlockBackground) private var codeBlockBackground
     @Environment(\.markdownCodeTheme) private var codeTheme
-    @Environment(\.markdownImageLoader) private var imageLoader
-    @Environment(\.markdownImageTapAction) private var imageTapAction
+    @Environment(\.markdownMediaSource) private var mediaSource
+    @Environment(\.markdownMediaLayout) private var mediaLayout
+    @Environment(\.smvTileGallery) private var gallery
     @Environment(\.markdownActions) private var actions
-    @Environment(\.markdownImageDrag) private var imageDrag
 
     func makeCoordinator() -> MarkdownRepresentableCoordinator {
         MarkdownRepresentableCoordinator()
@@ -233,10 +234,10 @@ struct MarkdownRepresentable: UIViewRepresentable {
     }
 
     private func wireCallbacks(view: MarkdownContainerView, coordinator: MarkdownRepresentableCoordinator) {
-        view.imageLoader = imageLoader
-        view.onImageTap = imageTapAction?.action
+        view.gallery = gallery
+        view.mediaLayout = mediaLayout
+        view.mediaSource = mediaSource
         view.actions = actions
-        view.imageDrag = imageDrag?.action
         let text = self.text
         let fontSize = self.fontSize
         let codeBlockBackground = self.codeBlockBackground

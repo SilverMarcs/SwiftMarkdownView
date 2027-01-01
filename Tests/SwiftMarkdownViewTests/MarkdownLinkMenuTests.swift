@@ -141,25 +141,6 @@ struct MarkdownLinkMenuTests {
         #expect(!cut.isEnabled, "A read-only transcript must not enable Cut")
     }
 
-    @Test
-    func imageMenuOffersItsActionsAheadOfTheAncestors() throws {
-        let image = MarkdownImage(source: "/tmp/shot.png", altText: "shot", title: nil)
-        let view = MarkdownImageView(image: image)
-        var asked: MarkdownImage?
-        view.menuActions = {
-            asked = image
-            return [MarkdownAction("Reveal in Finder", systemImage: "folder") {}]
-        }
-        let event = try #require(NSEvent.mouseEvent(
-            with: .rightMouseDown, location: .zero, modifierFlags: [], timestamp: 0,
-            windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
-        ))
-        let menu = try #require(view.menu(for: event))
-        // Not loaded, so there's nothing to copy.
-        #expect(menu.items.map(\.title) == ["Reveal in Finder"])
-        #expect(asked == image)
-    }
-
     private func transcript(link: String?) throws -> (NSWindow, MarkdownPlainTextView, NSEvent) {
         _ = NSApplication.shared
         let window = NSWindow(

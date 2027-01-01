@@ -1,4 +1,5 @@
 import Foundation
+import SwiftMediaViewer
 import SwiftUI
 
 #if os(macOS)
@@ -31,23 +32,28 @@ final class MarkdownContainerView: PlatformView {
 
     var onThemeChange: ((String) -> Void)?
     var onHeightChange: ((CGFloat) -> Void)?
-    var imageLoader: MarkdownImageLoading = .default {
+    var mediaSource: MarkdownMediaSource = .default {
         didSet {
-            guard imageLoader != oldValue else { return }
-            imageLoaderDidChange()
+            // Asked again even when it's the same source, whose answers can
+            // have gained a size.
+            guard !mediaTiles.isEmpty else { return }
+            resolvedMedia.removeAll()
+            updateMediaTiles()
+            relayoutStaleImageBlocks()
         }
     }
-    var onImageTap: (@MainActor (MarkdownImageTap) -> Void)? {
+    var mediaLayout = AnyMarkdownMediaLayout(.grid) {
         didSet {
-            guard (onImageTap == nil) != (oldValue == nil) else { return }
-            for (id, imageView) in imageViews {
-                imageView.onTap = tapAction(forImageBlock: id)
-            }
+            if mediaLayout != oldValue { relayoutStaleImageBlocks() }
         }
     }
-
-    /// The files images give the apps they're dragged to.
-    var imageDrag: (@MainActor (MarkdownImage) -> MarkdownImageFile?)?
+    /// What the document's media pages through once it's opened.
+    weak var gallery: SMVTileGallery? {
+        didSet {
+            guard gallery !== oldValue else { return }
+            for tile in mediaTiles.values { tile.gallery = gallery }
+        }
+    }
 
     /// What the text's and images' menus offer.
     var actions: MarkdownActions {
@@ -55,18 +61,22 @@ final class MarkdownContainerView: PlatformView {
         set { textView.actions = newValue }
     }
 
-    private var imageViews: [Int: MarkdownImageView] = [:]
-    /// The state each image block was last laid out in, by block ID, to tell
-    /// when a load changes the layout.
-    private var imageLayoutStates: [Int: MarkdownImageStore.LayoutState] = [:]
-    private var imageDisplayScale: CGFloat = 0
+    private struct TileID: Hashable {
+        let block: Int
+        let index: Int
+    }
+
+    private var mediaTiles: [TileID: SMVMediaTileView] = [:]
+    private var resolvedMedia: [MarkdownImage: SMVMedia?] = [:]
+    /// How each image block is laid out, by block ID.
+    private var arrangements: [Int: MarkdownMediaArrangement] = [:]
 
     var codeBlockBackground: PlatformColor = .quaternarySystemFill {
         didSet {
             guard codeBlockBackground != oldValue else { return }
             textView.markdownLayoutManager.codeBlockBackgroundColor = codeBlockBackground
-            for imageView in imageViews.values {
-                imageView.fillColor = codeBlockBackground
+            for tile in mediaTiles.values {
+                tile.fillColor = codeBlockBackground
             }
             #if !os(macOS)
             for tableView in tableViews.values {
@@ -136,14 +146,11 @@ final class MarkdownContainerView: PlatformView {
         currentThemeName = prepared.request.themeName
         currentWidth = prepared.size.width
         lastMeasuredSize = prepared.size
-        syncImageViews(with: prepared.document.imageBlocks)
-        // Laid out as the image store knew the images then, which tells
-        // when a later load changes the layout.
-        if let images = prepared.images {
-            imageLayoutStates = images.states
-            if images.states.values.contains(where: { if case .loaded = $0 { true } else { false } }) {
-                imageDisplayScale = images.displayScale
-            }
+        if let media = prepared.media {
+            mediaSource = media.source
+            mediaLayout = media.layout
+            arrangements = prepared.arrangements
+            syncMediaTiles(with: prepared.document.imageBlocks)
         }
     }
 
@@ -193,8 +200,8 @@ final class MarkdownContainerView: PlatformView {
 
         addSubview(textView)
 
-        textView.markdownLayoutManager.imageBlockSize = { [weak self] imageBlock, availableWidth in
-            self?.layoutSize(of: imageBlock, availableWidth: availableWidth) ?? .zero
+        textView.markdownLayoutManager.arrangeImageBlock = { [weak self] imageBlock, availableWidth in
+            self?.arrangement(of: imageBlock, width: availableWidth)
         }
 
         #if os(macOS)
@@ -243,7 +250,7 @@ final class MarkdownContainerView: PlatformView {
         layoutCodeBlockViews()
         #endif
         layoutCodeBlockButtons()
-        layoutImageViews()
+        layoutMediaTiles()
     }
 
     override var intrinsicContentSize: CGSize {
@@ -260,12 +267,12 @@ final class MarkdownContainerView: PlatformView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        imagesDidChangeVisibility()
+        relayoutStaleImageBlocks()
     }
 
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
-        displayScaleDidChangeIfNeeded()
+        relayoutStaleImageBlocks()
     }
     #else
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
@@ -276,13 +283,13 @@ final class MarkdownContainerView: PlatformView {
             textView.setNeedsDisplay()
         }
         if previousTraitCollection?.displayScale != traitCollection.displayScale {
-            displayScaleDidChangeIfNeeded()
+            relayoutStaleImageBlocks()
         }
     }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        imagesDidChangeVisibility()
+        relayoutStaleImageBlocks()
     }
     #endif
 
@@ -360,8 +367,7 @@ final class MarkdownContainerView: PlatformView {
         onHeightChange = nil
         onThemeChange = nil
         onOpenURL = nil
-        onImageTap = nil
-        imageDrag = nil
+        gallery = nil
         actions = .none
     }
     #endif
@@ -378,13 +384,16 @@ final class MarkdownContainerView: PlatformView {
     // MARK: - Rendering
 
     private func display(document: MarkdownRenderedDocument) {
+        // Unchanged text above the change stays laid out as it is.
+        let blocks = Dictionary(uniqueKeysWithValues: document.imageBlocks.map { ($0.id, $0.images) })
+        arrangements = arrangements.filter { id, arrangement in blocks[id] == arrangement.items.map(\.image) }
         textView.update(document: document)
         syncCodeBlockButtons(with: document.codeBlocks)
         #if !os(macOS)
         syncTableViews(with: document.tableBlocks)
         syncCodeBlockViews(with: document.codeBlocks)
         #endif
-        syncImageViews(with: document.imageBlocks)
+        syncMediaTiles(with: document.imageBlocks)
         needsMeasurement = true
         #if os(macOS)
         needsLayout = true
@@ -417,8 +426,9 @@ final class MarkdownContainerView: PlatformView {
             MarkdownPrefetcher.shared.noteLayout(
                 of: shownRequest,
                 width: resolvedWidth,
-                imageLoader: imageLoader,
-                displayScale: max(displayScale, 1)
+                mediaSource: mediaSource,
+                mediaLayout: mediaLayout,
+                displayScale: displayScale
             )
         }
         #endif
@@ -610,7 +620,7 @@ final class MarkdownContainerView: PlatformView {
     }
     #endif
 
-    // MARK: - Images
+    // MARK: - Media
 
     private var displayScale: CGFloat {
         #if os(macOS)
@@ -620,194 +630,131 @@ final class MarkdownContainerView: PlatformView {
         #endif
     }
 
-    /// The size an image block takes up: the image fitted to the width once
-    /// its size is known, a placeholder until then, or a row with its label
-    /// if it can't load.
-    private func layoutSize(of imageBlock: MarkdownImageBlock, availableWidth: CGFloat) -> CGSize {
-        let state = imageLoader.layoutState(of: imageBlock.image)
-        // A gallery's size doesn't change as its images load.
-        if imageBlock.gallery == nil {
-            imageLayoutStates[imageBlock.id] = state
-            if case .loaded = state {
-                imageDisplayScale = max(displayScale, 1)
-            }
-        }
-        return MarkdownImageMetrics.layoutSize(
-            of: imageBlock,
-            state: state,
-            displayScale: displayScale,
-            fontSize: currentRequest?.fontSize ?? 13,
-            availableWidth: availableWidth
-        )
+    private func media(for image: MarkdownImage) -> SMVMedia? {
+        if let media = resolvedMedia[image] { return media }
+        let media = mediaSource.resolve(image)
+        resolvedMedia[image] = .some(media)
+        return media
     }
 
-    /// Reports a tap on an image block's view, with its gallery's images, or
-    /// nil while nothing handles taps.
-    private func tapAction(forImageBlock id: Int) -> (@MainActor () -> Void)? {
-        guard onImageTap != nil else { return nil }
-        return { [weak self] in
-            guard let self, let onImageTap else { return }
-            let blocks = textView.markdownLayoutManager.imageBlocks
-            guard let block = blocks.first(where: { $0.id == id }) else { return }
-            let sourceView = imageViews[id]
-            guard let gallery = block.gallery else {
-                onImageTap(MarkdownImageTap(images: [block.image], index: 0, sourceView: sourceView))
-                return
-            }
-            let firstID = block.id - gallery.index
-            let images = (firstID..<firstID + gallery.count).compactMap { galleryID in
-                blocks.first { $0.id == galleryID }?.image
-            }
-            guard images.count == gallery.count else { return }
-            onImageTap(MarkdownImageTap(images: images, index: gallery.index, sourceView: sourceView))
-        }
+    /// How an image block was last laid out at `width`, or is laid out with
+    /// what's known about its media now.
+    private func arrangement(of block: MarkdownImageBlock, width: CGFloat) -> MarkdownMediaArrangement {
+        if let arrangement = arrangements[block.id], arrangement.width == width { return arrangement }
+        let arrangement = currentArrangement(of: block, width: width)
+        arrangements[block.id] = arrangement
+        return arrangement
     }
 
-    private func imageKey(_ source: String) -> MarkdownImageKey {
-        MarkdownImageKey(loaderID: imageLoader.id, source: source)
+    private func currentArrangement(of block: MarkdownImageBlock, width: CGFloat) -> MarkdownMediaArrangement {
+        let items = block.images.map { image in
+            MarkdownMediaLayoutItem(image, media: media(for: image), displayScale: displayScale, fontSize: currentRequest?.fontSize ?? 13)
+        }
+        return MarkdownMediaArrangement(items: items, layout: mediaLayout, width: width)
     }
 
-    private func syncImageViews(with imageBlocks: [MarkdownImageBlock]) {
-        imageLayoutStates.removeAll()
-        let nextIDs = Set(imageBlocks.map(\.id))
-
-        for id in imageViews.keys where !nextIDs.contains(id) {
-            imageViews[id]?.removeFromSuperview()
-            imageViews[id] = nil
+    private func syncMediaTiles(with blocks: [MarkdownImageBlock]) {
+        let ids = blocks.flatMap { block in block.images.indices.map { TileID(block: block.id, index: $0) } }
+        for (id, tile) in mediaTiles where !ids.contains(id) {
+            tile.gallery = nil
+            tile.removeFromSuperview()
+            mediaTiles[id] = nil
         }
 
-        for imageBlock in imageBlocks {
-            let imageView = imageViews[imageBlock.id] ?? {
-                let view = MarkdownImageView(image: imageBlock.image)
-                view.fillColor = codeBlockBackground
-                view.onTap = tapAction(forImageBlock: imageBlock.id)
-                view.menuActions = { [weak self, weak view] in
-                    guard let self, let view else { return [] }
-                    return actions(.image(view.image))
-                }
-                view.dragFile = { [weak self, weak view] in
-                    guard let self, let view else { return nil }
-                    return imageDrag?(view.image)
-                }
-                view.isHidden = true
-                addSubview(view)
-                imageViews[imageBlock.id] = view
-                return view
-            }()
-            if imageView.image != imageBlock.image {
-                imageView.image = imageBlock.image
-                imageView.content = .loading
-            }
-            imageView.fontSize = currentRequest?.fontSize ?? 13
-            refreshContent(of: imageView)
+        for (place, id) in ids.enumerated() {
+            let tile = mediaTiles[id] ?? makeMediaTile(id)
+            tile.galleryIndex = place
         }
-
-        loadImagesIfNeeded()
+        updateMediaTiles()
+        relayoutStaleImageBlocks()
     }
 
-    /// Shows what the store has for an image view's source. A loaded image
-    /// stays put even if the store has since evicted it.
-    private func refreshContent(of imageView: MarkdownImageView) {
-        if case .loaded = imageView.content { return }
-        let store = MarkdownImageStore.shared
-        let key = imageKey(imageView.image.source)
-        if let asset = store.asset(for: key) {
-            imageView.content = .loaded(asset)
-        } else if store.hasFailed(key) {
-            imageView.content = .failed
-        } else if case .failed = imageView.content {
-            imageView.content = .loading
+    private func makeMediaTile(_ id: TileID) -> SMVMediaTileView {
+        let tile = SMVMediaTileView(frame: .zero)
+        tile.fillColor = codeBlockBackground
+        tile.gallery = gallery
+        tile.galleryContainer = self
+        tile.onLoad = { [weak self] in self?.relayoutStaleImageBlocks() }
+        tile.menuElements = { [weak self] in
+            guard let self, let image = image(at: id) else { return [] }
+            #if os(macOS)
+            return actions(.image(image)).map { $0.menuItem() }
+            #else
+            return actions(.image(image)).map { $0.uiAction() }
+            #endif
         }
+        tile.isHidden = true
+        addSubview(tile)
+        mediaTiles[id] = tile
+        return tile
     }
 
-    /// Loads images that aren't cached while the view is in a window, and
-    /// cancels loads for images it no longer shows.
-    private func loadImagesIfNeeded() {
-        let store = MarkdownImageStore.shared
-        guard window != nil else {
-            store.cancelLoads(for: self)
-            return
-        }
+    private func image(at id: TileID) -> MarkdownImage? {
+        let images = textView.markdownLayoutManager.imageBlocks.first { $0.id == id.block }?.images
+        return images?.indices.contains(id.index) == true ? images?[id.index] : nil
+    }
 
-        let keys = Set(imageViews.values.map { imageKey($0.image.source) })
-        store.cancelLoads(for: self, keeping: keys)
-        for key in keys where store.needsLoad(key) {
-            store.load(key, using: imageLoader.load, for: self) { [weak self] in
-                self?.imageDidLoad(key)
+    /// Gives each tile what the document has in its place.
+    private func updateMediaTiles() {
+        let font = MarkdownMediaLayoutItem.labelFont(fontSize: currentRequest?.fontSize ?? 13)
+        for block in textView.markdownLayoutManager.imageBlocks {
+            for (index, image) in block.images.enumerated() {
+                guard let tile = mediaTiles[TileID(block: block.id, index: index)] else { continue }
+                tile.label = image.label
+                tile.labelFont = font
+                tile.targetSize = mediaSource.targetSize
+                tile.media = media(for: image)
             }
         }
     }
 
-    /// Images from another loader are different images, even at the same source.
-    private func imageLoaderDidChange() {
-        guard !imageViews.isEmpty else { return }
-        for imageView in imageViews.values {
-            imageView.content = .loading
-            refreshContent(of: imageView)
+    /// Lays out again the image blocks that what's known now about their media
+    /// places differently, such as once a picture's size is known.
+    private func relayoutStaleImageBlocks() {
+        guard !mediaTiles.isEmpty else { return }
+        var staleBlocks: [MarkdownImageBlock] = []
+        for block in textView.markdownLayoutManager.imageBlocks {
+            guard let laidOut = arrangements[block.id] else { continue }
+            let current = currentArrangement(of: block, width: laidOut.width)
+            arrangements[block.id] = current
+            if current.size != laidOut.size {
+                staleBlocks.append(block)
+            } else if current.frames != laidOut.frames {
+                setNeedsMediaLayout()
+            }
         }
-        loadImagesIfNeeded()
-        relayoutStaleImages()
-    }
-
-    private func imagesDidChangeVisibility() {
-        guard !imageViews.isEmpty else { return }
-        for imageView in imageViews.values {
-            refreshContent(of: imageView)
-        }
-        loadImagesIfNeeded()
-        relayoutStaleImages()
-    }
-
-    private func imageDidLoad(_ key: MarkdownImageKey) {
-        guard key.loaderID == imageLoader.id else { return }
-        for imageView in imageViews.values where imageView.image.source == key.source {
-            refreshContent(of: imageView)
-        }
-        relayoutStaleImages()
-    }
-
-    /// Lays out again the images whose size is known now but wasn't when
-    /// they were last laid out. Each load changes the layout at most once.
-    private func relayoutStaleImages() {
-        let staleBlocks = textView.markdownLayoutManager.imageBlocks.filter { block in
-            guard block.gallery == nil, let laidOutState = imageLayoutStates[block.id] else { return false }
-            return laidOutState != imageLoader.layoutState(of: block.image)
-        }
-        relayout(staleBlocks)
-    }
-
-    private func displayScaleDidChangeIfNeeded() {
-        guard imageDisplayScale > 0, displayScale != imageDisplayScale else { return }
-        imageDisplayScale = displayScale
-        relayout(textView.markdownLayoutManager.imageBlocks)
-    }
-
-    private func relayout(_ imageBlocks: [MarkdownImageBlock]) {
-        guard !imageBlocks.isEmpty else { return }
-        textView.markdownLayoutManager.invalidateImageBlocks(imageBlocks)
+        guard !staleBlocks.isEmpty else { return }
+        textView.markdownLayoutManager.invalidateImageBlocks(staleBlocks)
         needsMeasurement = true
+        setNeedsMediaLayout()
+        invalidateIntrinsicContentSize()
+        recalculateIfNeeded(for: currentWidth, reportHeight: true)
+    }
+
+    private func setNeedsMediaLayout() {
         #if os(macOS)
         needsLayout = true
         #else
         setNeedsLayout()
         #endif
-        invalidateIntrinsicContentSize()
-        recalculateIfNeeded(for: currentWidth, reportHeight: true)
     }
 
-    private func layoutImageViews() {
-        guard !imageViews.isEmpty else { return }
+    private func layoutMediaTiles() {
+        guard !mediaTiles.isEmpty else { return }
 
-        var placedIDs = Set<Int>()
-        for (imageBlock, frame) in textView.imageBlockFrames() {
-            guard let imageView = imageViews[imageBlock.id] else { continue }
-            imageView.frame = textView.convert(frame, to: self)
-            imageView.isHidden = false
-            placedIDs.insert(imageBlock.id)
+        var hidden = Set(mediaTiles.keys)
+        for (block, line) in textView.imageBlockFrames() {
+            guard let arrangement = arrangements[block.id] else { continue }
+            let origin = textView.convert(line.origin, to: self)
+            for (index, frame) in arrangement.frames.enumerated() {
+                let id = TileID(block: block.id, index: index)
+                guard let tile = mediaTiles[id] else { continue }
+                tile.frame = frame.offsetBy(dx: origin.x, dy: origin.y)
+                tile.isHidden = false
+                hidden.remove(id)
+            }
         }
-        for (id, imageView) in imageViews where !placedIDs.contains(id) {
-            imageView.isHidden = true
-        }
+        for id in hidden { mediaTiles[id]?.isHidden = true }
     }
 
     // MARK: - Tables

@@ -1,3 +1,4 @@
+import SwiftMediaViewer
 import SwiftUI
 
 /// Highlight.js theme names used for fenced code blocks.
@@ -19,7 +20,7 @@ public struct MarkdownCodeTheme: Hashable, Sendable {
 }
 
 /// A SwiftUI view that renders a Markdown string with syntax-highlighted code
-/// blocks, tables, blockquotes, lists, and headings.
+/// blocks, tables, photos, videos, recordings, blockquotes, lists, and headings.
 ///
 /// Configure with the provided view modifiers:
 /// ```swift
@@ -46,6 +47,8 @@ public struct SwiftMarkdownView: View {
 
     public var body: some View {
         MarkdownRepresentable(text: content, onHeightChange: onHeightChange)
+            // What it embeds pages together with the gallery it's in, if any.
+            .smvGalleryIfNeeded()
     }
 }
 
@@ -55,24 +58,9 @@ extension EnvironmentValues {
     @Entry var markdownFontSize: CGFloat = 13
     @Entry var markdownCodeBlockBackground: Color = Color(PlatformColor.quaternarySystemFill)
     @Entry var markdownCodeTheme: MarkdownCodeTheme = .default
-    @Entry var markdownImageLoader: MarkdownImageLoading = .default
-    @Entry var markdownImageTapAction: MarkdownEnvironmentAction<@MainActor (MarkdownImageTap) -> Void>? = nil
     #if os(macOS)
     @Entry var showsMarkdownSelectionPopover = false
     #endif
-}
-
-/// A closure in the environment that compares equal to any other, so setting
-/// it again on every update of an ancestor doesn't update every Markdown view
-/// below. Views pick up a new closure the next time they update.
-struct MarkdownEnvironmentAction<Action>: Equatable {
-    let action: Action
-
-    init(_ action: Action) {
-        self.action = action
-    }
-
-    static func == (lhs: Self, rhs: Self) -> Bool { true }
 }
 
 // MARK: - Modifiers
@@ -100,38 +88,6 @@ public extension View {
     /// `dracula`, `nord`).
     func markdownCodeTheme(light: String, dark: String) -> some View {
         environment(\.markdownCodeTheme, MarkdownCodeTheme(light: light, dark: dark))
-    }
-
-    /// Loads the bytes of an image a Markdown document embeds, given its source as written
-    /// (e.g. "/tmp/shot.png" or "https://…"). Return nil to show its alt text instead.
-    ///
-    /// A line made only of an image shows it as a block, fitted to the
-    /// width, even right after a line of text; images written back to back show as a grid of thumbnails. Decoded images are cached in memory by `id` and source, so the
-    /// loader runs once per image rather than on every render. Give each
-    /// place sources resolve against its own `id` (e.g. one per host or
-    /// conversation), since the same path there can mean a different file.
-    /// Loaders with the same `id` are treated as interchangeable: a new
-    /// closure with an unchanged `id` doesn't reload anything.
-    ///
-    /// `placeholderSize` gives an image's size in pixels when it's known
-    /// before the image loads, as for one drawn at a fixed size, so it
-    /// takes its place at once rather than resizing a placeholder.
-    ///
-    /// Without a loader, http, https and data URLs are fetched with
-    /// `URLSession` and other sources show their alt text.
-    func markdownImageLoader(
-        id: some Hashable & Sendable,
-        placeholderSize: (@Sendable (MarkdownImage) -> CGSize?)? = nil,
-        _ loader: @escaping @Sendable (String) async -> Data?
-    ) -> some View {
-        environment(\.markdownImageLoader, MarkdownImageLoading(id: id, placeholderSize: placeholderSize, load: loader))
-    }
-
-    /// Called when someone taps or clicks an embedded image, with it and the
-    /// images shown alongside it: a gallery's images, which are written back
-    /// to back and shown as thumbnails, or only the one image.
-    func onMarkdownImageTap(_ action: @escaping @MainActor (MarkdownImageTap) -> Void) -> some View {
-        environment(\.markdownImageTapAction, MarkdownEnvironmentAction(action))
     }
 
     #if os(macOS)

@@ -24,8 +24,8 @@ public final class MarkdownLayoutManager: NSLayoutManager, NSLayoutManagerDelega
     public var tableBlocks: [MarkdownTableBlock] = []
     public var imageBlocks: [MarkdownImageBlock] = []
     public var hasThematicBreaks = false
-    /// The size to lay an image block out at, given the width available.
-    var imageBlockSize: ((MarkdownImageBlock, CGFloat) -> CGSize)?
+    /// Where an image block's images go, given the width available.
+    var arrangeImageBlock: ((MarkdownImageBlock, CGFloat) -> MarkdownMediaArrangement?)?
 
     public override init() {
         super.init()
@@ -61,7 +61,7 @@ public final class MarkdownLayoutManager: NSLayoutManager, NSLayoutManagerDelega
         return paragraphStyle.paragraphSpacing
     }
 
-    /// Sizes the line holding an image block to fit the image.
+    /// Sizes the line holding an image block to fit its images.
     public func layoutManager(
         _ layoutManager: NSLayoutManager,
         shouldSetLineFragmentRect lineFragmentRect: UnsafeMutablePointer<CGRect>,
@@ -71,10 +71,10 @@ public final class MarkdownLayoutManager: NSLayoutManager, NSLayoutManagerDelega
         forGlyphRange glyphRange: NSRange
     ) -> Bool {
         guard !imageBlocks.isEmpty,
-              let imageBlockSize,
-              let imageBlock = imageBlock(atGlyphIndex: glyphRange.location) else { return false }
+              let imageBlock = imageBlock(atGlyphIndex: glyphRange.location),
+              let size = arrangeImageBlock?(imageBlock, lineFragmentRect.pointee.width - textContainer.lineFragmentPadding * 2)?.size
+        else { return false }
 
-        let size = imageBlockSize(imageBlock, lineFragmentRect.pointee.width - textContainer.lineFragmentPadding * 2)
         let extraHeight = size.height - lineFragmentUsedRect.pointee.height
         lineFragmentRect.pointee.size.height += extraHeight
         lineFragmentUsedRect.pointee.size = size
@@ -96,17 +96,13 @@ public final class MarkdownLayoutManager: NSLayoutManager, NSLayoutManagerDelega
         return imageBlocks.first { $0.id == id }
     }
 
-    /// Frames of the images laid out for image blocks, in text container
-    /// coordinates: a gallery image's is its thumbnail in its gallery's line.
+    /// Frames of the lines reserved for image blocks, in text container coordinates.
     public func imageBlockFrames(in textContainer: NSTextContainer) -> [(imageBlock: MarkdownImageBlock, frame: CGRect)] {
         imageBlocks.compactMap { imageBlock in
             let glyphRange = glyphRange(forCharacterRange: imageBlock.range, actualCharacterRange: nil)
             guard glyphRange.length > 0 else { return nil }
             let usedRect = lineFragmentUsedRect(forGlyphAt: glyphRange.location, effectiveRange: nil)
-            guard !usedRect.isEmpty else { return nil }
-            guard let gallery = imageBlock.gallery else { return (imageBlock, usedRect) }
-            let frame = MarkdownImageMetrics.galleryThumbnailFrame(at: gallery, origin: usedRect.origin, width: usedRect.width)
-            return (imageBlock, frame)
+            return usedRect.isEmpty ? nil : (imageBlock, usedRect)
         }
     }
 

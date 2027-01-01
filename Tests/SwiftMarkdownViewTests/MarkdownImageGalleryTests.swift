@@ -85,69 +85,128 @@ struct MarkdownImageGalleryTests {
     }
 
     @Test
-    func galleryImagesShareOneLineAndKnowTheirPlace() async {
+    func imagesWrittenBackToBackAreOneBlock() async {
         let markdown = "![a](/tmp/a.png)\n\n![b](/tmp/b.png)\n\n![c](/tmp/c.png)\n\n---\n\n![d](/tmp/d.png)"
         let document = await MarkdownRenderer(fontSize: 13, themeName: "xcode").render(markdown)
 
-        #expect(document.imageBlocks.map(\.gallery) == [
-            MarkdownImageGalleryPosition(index: 0, count: 3),
-            MarkdownImageGalleryPosition(index: 1, count: 3),
-            MarkdownImageGalleryPosition(index: 2, count: 3),
-            nil
-        ])
-        let string = document.attributedString.string as NSString
-        let galleryEnd = NSMaxRange(document.imageBlocks[2].range)
-        let galleryText = string.substring(to: galleryEnd)
-        #expect(!galleryText.contains("\n"))
+        #expect(document.imageBlocks.map(\.images) == [[Self.image("a"), Self.image("b"), Self.image("c")], [Self.image("d")]])
+        #expect(document.imageBlocks.map(\.id) == [0, 1])
+        // A character each, so part of them can be selected.
+        #expect(document.imageBlocks.map(\.range.length) == [3, 1])
+        let text = (document.attributedString.string as NSString).substring(with: document.imageBlocks[0].range)
+        #expect(!text.contains("\n"))
+    }
+}
+
+struct MarkdownMediaLayoutTests {
+    /// A client's own layout: one above another, each uncropped.
+    private struct Stack: MarkdownMediaLayout {
+        func frames(for items: [MarkdownMediaLayoutItem], width: CGFloat) -> [CGRect] {
+            var y: CGFloat = 0
+            return items.map { item in
+                let frame = CGRect(origin: CGPoint(x: 0, y: y), size: item.size(fitting: CGSize(width: width, height: 520)))
+                y = frame.maxY + 8
+                return frame
+            }
+        }
     }
 
-    @Test
-    func galleriesFitTheirColumnsUpToAMaximumSide() {
-        let spacing = MarkdownImageMetrics.gallerySpacing
-        let side = MarkdownImageMetrics.galleryMaxThumbnailSide
-        #expect(MarkdownImageMetrics.gallerySize(count: 3, availableWidth: 1000)
-            == CGSize(width: side * 3 + spacing * 2, height: side))
-        #expect(MarkdownImageMetrics.gallerySize(count: 4, availableWidth: 1000)
-            == CGSize(width: side * 2 + spacing, height: side * 2 + spacing))
+    private func picture(_ width: CGFloat? = nil, _ height: CGFloat = 100) -> MarkdownMediaLayoutItem {
+        MarkdownMediaLayoutItem(image: MarkdownImage(source: "a.png", altText: ""), naturalSize: width.map { CGSize(width: $0, height: height) })
+    }
+    private let recording = MarkdownMediaLayoutItem(image: MarkdownImage(source: "a.m4a", altText: ""), kind: .audio)
+
+    @Test func gridFitsItsColumnsUpToAMaximumSide() {
+        func size(_ count: Int, _ width: CGFloat) -> CGSize {
+            MarkdownMediaArrangement(items: Array(repeating: picture(), count: count), layout: AnyMarkdownMediaLayout(.grid), width: width).size
+        }
+        #expect(size(3, 1000) == CGSize(width: 160 * 3 + 8, height: 160))
+        #expect(size(4, 1000) == CGSize(width: 160 * 2 + 4, height: 160 * 2 + 4))
         // Narrow: three columns share the width.
-        #expect(MarkdownImageMetrics.gallerySize(count: 5, availableWidth: 308)
-            == CGSize(width: 100 * 3 + spacing * 2, height: 100 * 2 + spacing))
+        #expect(size(5, 308) == CGSize(width: 308, height: 204))
+    }
+
+    @Test func pictureOnItsOwnKeepsItsShape() {
+        func frame(_ item: MarkdownMediaLayoutItem, _ width: CGFloat) -> CGRect {
+            MarkdownMediaGrid().frames(for: [item], width: width)[0]
+        }
+        #expect(frame(picture(200, 100), 600).size == CGSize(width: 200, height: 100))
+        #expect(frame(picture(1200, 600), 600).size == CGSize(width: 600, height: 300))
+        #expect(frame(picture(600, 6000), 600).height == 520)
+        #expect(frame(picture(), 320).size == CGSize(width: 320, height: 180))
+    }
+
+    @Test func recordingsHaveARowOfTheirOwn() {
+        let frames = MarkdownMediaGrid().frames(
+            for: [picture(300, 200), picture(300, 200), recording, picture(100, 50)], width: 400
+        )
+        #expect(frames[0].minY == frames[1].minY)
+        #expect(frames[2].origin == CGPoint(x: 0, y: frames[0].maxY + 8))
+        #expect(frames[2].width == 360)
+        #expect(frames[3] == CGRect(x: 0, y: frames[2].maxY + 8, width: 100, height: 50))
+    }
+
+    @Test func onlyLayoutsThatUseSizesWaitForThem() {
+        func needsSizes(_ items: [MarkdownMediaLayoutItem], _ layout: some MarkdownMediaLayout) -> Bool {
+            MarkdownMediaArrangement.needsSizes(of: items, layout: AnyMarkdownMediaLayout(layout), width: 400)
+        }
+        #expect(!needsSizes([picture(), picture()], .grid))
+        #expect(needsSizes([picture()], .grid))
+        #expect(needsSizes([picture(), picture()], Stack()))
+        #expect(!needsSizes([picture(100), recording], Stack()))
     }
 }
 
 #if os(macOS)
 import AppKit
+import SwiftMediaViewer
 
 @MainActor
-struct MarkdownImageGalleryLayoutTests {
+struct MarkdownMediaTileTests {
     @Test
-    func galleryThumbnailsLayOutInAGrid() async throws {
+    func galleryTilesLayOutInAGrid() async throws {
         let markdown = "Shots:\n\n![a](/tmp/a.png)\n![b](/tmp/b.png)\n![c](/tmp/c.png)\n![d](/tmp/d.png)\n\nAfter."
         let width: CGFloat = 308
         let request = MarkdownRenderRequest(text: markdown, fontSize: 13, themeName: "xcode", codeBlockBackground: .gray)
         let document = await MarkdownRenderer(fontSize: 13, themeName: "xcode").render(markdown)
-        // Nothing loaded: a gallery's layout doesn't wait for its images.
-        let images = MarkdownPreparedImages(loaderID: AnyHashable("gallery-test"), states: [:], displayScale: 2)
-        let prepared = await Task.detached {
-            MarkdownPreparedText(request: request, document: document, width: width, images: images)
-        }.value
+        let view = MarkdownContainerView()
+        view.apply(document: document, for: request)
+        view.frame = CGRect(origin: .zero, size: view.measuredSize(for: width))
+        view.layoutSubtreeIfNeeded()
 
-        let frames = prepared.layoutManager.imageBlockFrames(in: prepared.container).map(\.frame)
+        let frames = view.subviews.compactMap { $0 as? SMVMediaTileView }.sorted { $0.galleryIndex < $1.galleryIndex }.map(\.frame)
         try #require(frames.count == 4)
-        let side: CGFloat = 152
-        let spacing = MarkdownImageMetrics.gallerySpacing
-        #expect(frames.allSatisfy { $0.size == CGSize(width: side, height: side) })
-        #expect(frames[1].minX == frames[0].maxX + spacing)
+        #expect(frames.allSatisfy { $0.size == CGSize(width: 152, height: 152) })
+        #expect(frames[1].minX == frames[0].maxX + 4)
         #expect(frames[1].minY == frames[0].minY)
-        #expect(frames[2].minX == frames[0].minX)
-        #expect(frames[2].minY == frames[0].maxY + spacing)
+        #expect(frames[2].origin == CGPoint(x: frames[0].minX, y: frames[0].maxY + 4))
         #expect(frames[3].origin == CGPoint(x: frames[1].minX, y: frames[2].minY))
         // The text after the gallery sits below it.
-        #expect(prepared.size.height > frames[3].maxY)
+        #expect(view.frame.height > frames[3].maxY)
 
-        let measured = MarkdownContainerView()
-        measured.apply(document: document, for: request)
-        #expect(measured.measuredSize(for: width) == prepared.size)
+        // Another layout moves the same tiles.
+        view.mediaLayout = AnyMarkdownMediaLayout(.grid(columns: 1, maxSide: 50))
+        view.frame.size = view.measuredSize(for: width)
+        view.layoutSubtreeIfNeeded()
+        let column = view.subviews.compactMap { $0 as? SMVMediaTileView }
+        #expect(column.allSatisfy { $0.frame.minX == 0 && $0.frame.width == 50 })
+        #expect(view.frame.height > 50 * 4)
+    }
+
+    @Test
+    func menuOffersTheImagesActions() async throws {
+        let request = MarkdownRenderRequest(text: "![shot](/tmp/shot.png)", fontSize: 13, themeName: "xcode", codeBlockBackground: .gray)
+        let view = MarkdownContainerView()
+        var asked: MarkdownImage?
+        view.actions = .with { target in
+            guard case .image(let image) = target else { return [] }
+            asked = image
+            return [MarkdownAction("Reveal in Finder", systemImage: "folder") {}]
+        }
+        view.apply(document: await MarkdownRenderer(fontSize: 13, themeName: "xcode").render(request.text), for: request)
+        let tile = try #require(view.subviews.compactMap { $0 as? SMVMediaTileView }.first)
+        #expect(tile.menuElements?().map(\.title) == ["Reveal in Finder"])
+        #expect(asked == MarkdownImage(source: "/tmp/shot.png", altText: "shot"))
     }
 }
 #endif

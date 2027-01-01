@@ -420,7 +420,6 @@ public struct MarkdownRenderer: Sendable {
     private nonisolated(unsafe) let cachedUnwrappedCodeParagraphStyle: NSParagraphStyle
     private nonisolated(unsafe) let cachedTableSpacerStyle: NSParagraphStyle
     private nonisolated(unsafe) let cachedImageStyle: NSParagraphStyle
-    private nonisolated(unsafe) let cachedSpacedImageStyle: NSParagraphStyle
     private nonisolated(unsafe) let cachedBulletMarkerWidth: CGFloat
 
     public nonisolated init(fontSize: CGFloat, themeName: String, codeBlockBackground: Color = Color(PlatformColor.quaternarySystemFill)) {
@@ -452,9 +451,6 @@ public struct MarkdownRenderer: Sendable {
         cachedCodeBlockSpacerStyle = Self.makeSpacerStyle(height: 8)
         cachedTableSpacerStyle = Self.makeSpacerStyle(height: 1)
         cachedImageStyle = NSParagraphStyle()
-        let spacedImageStyle = NSMutableParagraphStyle()
-        spacedImageStyle.paragraphSpacing = MarkdownImageMetrics.spacing
-        cachedSpacedImageStyle = spacedImageStyle.copy() as! NSParagraphStyle
 
         let bodyFont = PlatformFont.systemFont(ofSize: bodyFontSize, weight: .regular)
         cachedBulletMarkerWidth = ("•" as NSString).size(withAttributes: [.font: bodyFont]).width
@@ -532,8 +528,7 @@ public struct MarkdownRenderer: Sendable {
                 MarkdownImageBlock(
                     id: block.id,
                     range: NSRange(location: block.range.location + range.location, length: block.range.length),
-                    image: block.image,
-                    gallery: block.gallery
+                    images: block.images
                 )
             }
 
@@ -614,8 +609,8 @@ public struct MarkdownRenderer: Sendable {
                 tableColumnWidthLimits: tableResult.columnWidthLimits
             )
         case .images(let images):
-            let imageResult = renderedImages(images, firstBlockID: imageBlockID)
-            return MarkdownRenderedSegment(attributedString: imageResult.attributedString, imageBlocks: imageResult.blocks)
+            let imageResult = renderedImages(images, blockID: imageBlockID)
+            return MarkdownRenderedSegment(attributedString: imageResult.attributedString, imageBlocks: [imageResult.block])
         }
     }
 
@@ -779,39 +774,22 @@ public struct MarkdownRenderer: Sendable {
         return segments
     }
 
-    /// One invisible character per image. The layout manager sizes the line
-    /// they're on to fit the images, which `MarkdownContainerView` overlays
-    /// there once they load. A lone image has a line of its own; several are
-    /// a gallery, all on one line sized to fit their grid of thumbnails.
+    /// One invisible character per image, so selecting part of them copies
+    /// just those, all on one line that the layout manager sizes to fit them.
     private nonisolated func renderedImages(
         _ images: [MarkdownImage],
-        firstBlockID: Int
-    ) -> (attributedString: NSAttributedString, blocks: [MarkdownImageBlock]) {
-        let output = NSMutableAttributedString()
-        var blocks: [MarkdownImageBlock] = []
-        let isGallery = images.count > 1
-
-        for (offset, image) in images.enumerated() {
-            let isLast = offset == images.count - 1
-            let id = firstBlockID + offset
-            blocks.append(MarkdownImageBlock(
-                id: id,
-                range: NSRange(location: output.length, length: 1),
-                image: image,
-                gallery: isGallery ? MarkdownImageGalleryPosition(index: offset, count: images.count) : nil
-            ))
-            output.append(NSAttributedString(
-                string: isLast || isGallery ? "\u{200B}" : "\u{200B}\n",
-                attributes: [
-                    .font: PlatformFont.systemFont(ofSize: 0.1),
-                    .foregroundColor: PlatformColor.clear,
-                    .paragraphStyle: isLast || isGallery ? cachedImageStyle : cachedSpacedImageStyle,
-                    .markdownImageBlockID: id
-                ]
-            ))
-        }
-
-        return (output, blocks)
+        blockID: Int
+    ) -> (attributedString: NSAttributedString, block: MarkdownImageBlock) {
+        let string = NSAttributedString(
+            string: String(repeating: "\u{200B}", count: images.count),
+            attributes: [
+                .font: PlatformFont.systemFont(ofSize: 0.1),
+                .foregroundColor: PlatformColor.clear,
+                .paragraphStyle: cachedImageStyle,
+                .markdownImageBlockID: blockID
+            ]
+        )
+        return (string, MarkdownImageBlock(id: blockID, range: NSRange(location: 0, length: images.count), images: images))
     }
 
     /// The lines of a text, split at every newline character as

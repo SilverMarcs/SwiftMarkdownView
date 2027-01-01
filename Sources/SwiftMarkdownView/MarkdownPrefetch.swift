@@ -1,3 +1,4 @@
+import SwiftMediaViewer
 import SwiftUI
 
 extension View {
@@ -8,8 +9,8 @@ extension View {
     /// Texts are laid out in the style and at the width of the views showing
     /// any of them, once one has appeared. Pass the texts most likely to be
     /// shown next first, and leave out text that's still changing, such as a
-    /// reply that's streaming in. A text's images are loaded first, up to a
-    /// limit, so it's laid out at their sizes. Prepared text is let go when
+    /// reply that's streaming in. Pictures whose size a text's layout depends on
+    /// are loaded first, up to a limit. Prepared text is let go when
     /// this view disappears. It has no effect on iOS.
     public func markdownPrefetch(_ texts: [String]) -> some View {
         #if os(macOS)
@@ -56,12 +57,13 @@ extension MarkdownRenderRequest {
     }
 }
 
-/// What a prepared text's image blocks were laid out as: the image store's
-/// state for each, by block ID, from one loader at one display scale.
-struct MarkdownPreparedImages: @unchecked Sendable {
-    let loaderID: AnyHashable
-    let states: [Int: MarkdownImageStore.LayoutState]
+/// What a prepared text's media is, and how it's laid out.
+struct MarkdownPreparedMedia: Sendable {
+    let source: MarkdownMediaSource
+    let layout: AnyMarkdownMediaLayout
     let displayScale: CGFloat
+    /// What was known about each image block's media, by block ID.
+    let items: [Int: [MarkdownMediaLayoutItem]]
 }
 
 /// A rendered document's text system, laid out at one width, for a text view
@@ -74,18 +76,18 @@ final class MarkdownPreparedText: @unchecked Sendable {
     let container: NSTextContainer
     let size: CGSize
     let fittedTableIDs: Set<Int>
-    /// How its images were laid out, if it has any.
-    let images: MarkdownPreparedImages?
+    /// Its media, if it has any.
+    let media: MarkdownPreparedMedia?
+    let arrangements: [Int: MarkdownMediaArrangement]
 
     /// Builds the text system and lays it out. It can run on any thread,
     /// since nothing else touches these objects until a view adopts them on
-    /// the main thread. A document with images needs `images`, the sizes a
-    /// view would lay them out at.
+    /// the main thread. A document with images needs `media`.
     nonisolated init(
         request: MarkdownRenderRequest,
         document: MarkdownRenderedDocument,
         width: CGFloat,
-        images: MarkdownPreparedImages? = nil
+        media: MarkdownPreparedMedia? = nil
     ) {
         let storage = NSTextStorage()
         let layoutManager = MarkdownLayoutManager()
@@ -98,19 +100,10 @@ final class MarkdownPreparedText: @unchecked Sendable {
         layoutManager.tableBlocks = document.tableBlocks
         layoutManager.imageBlocks = document.imageBlocks
         layoutManager.hasThematicBreaks = document.hasThematicBreaks
-        if let images {
-            // As MarkdownContainerView sizes them, from what the store knew.
-            let fontSize = request.fontSize
-            layoutManager.imageBlockSize = { imageBlock, availableWidth in
-                MarkdownImageMetrics.layoutSize(
-                    of: imageBlock,
-                    state: images.states[imageBlock.id] ?? .pending,
-                    displayScale: images.displayScale,
-                    fontSize: fontSize,
-                    availableWidth: availableWidth
-                )
-            }
-        }
+        let arrangements = media.map { media in
+            media.items.mapValues { MarkdownMediaArrangement(items: $0, layout: media.layout, width: width) }
+        } ?? [:]
+        layoutManager.arrangeImageBlock = { block, _ in arrangements[block.id] }
         storage.setAttributedString(document.attributedString)
         container.lineFragmentPadding = 0
         container.widthTracksTextView = true
@@ -133,7 +126,8 @@ final class MarkdownPreparedText: @unchecked Sendable {
         self.container = container
         self.size = CGSize(width: width, height: ceil(usedRect.height))
         self.fittedTableIDs = Set(tables.map(\.id))
-        self.images = images
+        self.media = media
+        self.arrangements = arrangements
     }
 }
 
@@ -150,19 +144,18 @@ final class MarkdownPrefetcher {
     /// they may hold between them.
     private static let reusableViewLimit = 32
     private static let reusableLengthLimit = 600_000
-    /// The most decoded image data loaded ahead of time for one loader, so
-    /// texts with images can be laid out at their images' sizes. Half the
-    /// image store's cache, leaving room for the images on screen.
-    private static let imageBytesLimit = 96 * 1024 * 1024
-    /// How long to wait for a text's images before laying it out without them.
-    private static let imageLoadTimeout: Duration = .seconds(10)
+    /// The most decoded pictures loaded ahead of time from one source, in
+    /// bytes. Half the cache, leaving room for the ones on screen.
+    private static let pictureBytesLimit = 96 * 1024 * 1024
+    /// How long to wait for a text's pictures before giving up on it.
+    private static let pictureLoadTimeout: Duration = .seconds(10)
 
-    /// What the wanted texts are laid out in: the style, width, image
-    /// loader and display scale of the latest view showing one.
+    /// What the wanted texts are laid out in, from the latest view showing one.
     private struct Layout: Equatable {
         let style: MarkdownRenderStyle
         let width: CGFloat
-        let imageLoader: MarkdownImageLoading
+        let mediaSource: MarkdownMediaSource
+        let mediaLayout: AnyMarkdownMediaLayout
         let displayScale: CGFloat
     }
 
@@ -170,13 +163,13 @@ final class MarkdownPrefetcher {
     private var registrations: [UUID: [String]] = [:]
     private var wantedTexts: Set<String> = []
     private var layout: Layout?
-    /// Decoded image data loaded ahead of time for the layout's loader.
-    private var imageBytesLoaded = 0
+    /// Decoded pictures loaded ahead of time from the layout's source.
+    private var pictureBytesLoaded = 0
 
     private var prepared: [String: MarkdownPreparedText] = [:]
     private var preparedLength = 0
-    /// Wanted texts that can't be prepared, because their images didn't
-    /// load in time or would go past the image limit.
+    /// Wanted texts that can't be prepared, because their pictures didn't
+    /// load in time or would go past the limit.
     private var unpreparable: Set<String> = []
     /// Texts to prepare, the next one last.
     private var queue: [String] = []
@@ -206,11 +199,14 @@ final class MarkdownPrefetcher {
 
     /// Notes how a view lays `request` out, which the other wanted texts
     /// are prepared in.
-    func noteLayout(of request: MarkdownRenderRequest, width: CGFloat, imageLoader: MarkdownImageLoading, displayScale: CGFloat) {
-        let next = Layout(style: request.style, width: width, imageLoader: imageLoader, displayScale: displayScale)
+    func noteLayout(
+        of request: MarkdownRenderRequest, width: CGFloat,
+        mediaSource: MarkdownMediaSource, mediaLayout: AnyMarkdownMediaLayout, displayScale: CGFloat
+    ) {
+        let next = Layout(style: request.style, width: width, mediaSource: mediaSource, mediaLayout: mediaLayout, displayScale: displayScale)
         guard layout != next, wantedTexts.contains(request.text) else { return }
-        if layout?.imageLoader != imageLoader {
-            imageBytesLoaded = 0
+        if layout?.mediaSource != mediaSource {
+            pictureBytesLoaded = 0
         }
         layout = next
         scheduleRebuild()
@@ -252,8 +248,8 @@ final class MarkdownPrefetcher {
 
     private func matchesLayout(_ entry: MarkdownPreparedText) -> Bool {
         guard let layout, entry.request.style == layout.style, entry.size.width == layout.width else { return false }
-        guard let images = entry.images else { return true }
-        return images.loaderID == layout.imageLoader.id && images.displayScale == layout.displayScale
+        guard let media = entry.media else { return true }
+        return media.source == layout.mediaSource && media.layout == layout.mediaLayout && media.displayScale == layout.displayScale
     }
 
     private func startWorkerIfNeeded() {
@@ -278,16 +274,16 @@ final class MarkdownPrefetcher {
             document = await MarkdownRenderScheduler.shared.document(for: request)
             MarkdownRenderCacheStore.shared.store(document, for: request)
         }
-        var images: MarkdownPreparedImages?
+        var media: MarkdownPreparedMedia?
         if !document.imageBlocks.isEmpty {
-            images = await loadImages(of: document.imageBlocks, in: layout)
-            guard images != nil else {
+            media = await loadMedia(of: document.imageBlocks, in: layout)
+            guard media != nil else {
                 unpreparable.insert(text)
                 return
             }
         }
-        let preparedText = await Task.detached(priority: .utility) { [images] in
-            MarkdownPreparedText(request: request, document: document, width: width, images: images)
+        let preparedText = await Task.detached(priority: .utility) { [media] in
+            MarkdownPreparedText(request: request, document: document, width: width, media: media)
         }.value
         // The layout may have changed, or the text gone, while it was laid out.
         guard prepared[text] == nil, wantedTexts.contains(text), matchesLayout(preparedText) else { return }
@@ -295,52 +291,65 @@ final class MarkdownPrefetcher {
         preparedLength += text.utf16.count
     }
 
-    /// Loads the images of a text about to be laid out, so it's laid out at
-    /// their sizes rather than with placeholders that change size once a
-    /// view loads them. Nil if they don't load in time, or loading them
-    /// would go past the limit. Gallery images are left for views to load,
-    /// since a gallery's size doesn't depend on them.
-    private func loadImages(of imageBlocks: [MarkdownImageBlock], in layout: Layout) async -> MarkdownPreparedImages? {
-        let store = MarkdownImageStore.shared
-        let loader = layout.imageLoader
-        let key = { (block: MarkdownImageBlock) in MarkdownImageKey(loaderID: loader.id, source: block.image.source) }
-        let imageBlocks = imageBlocks.filter { $0.gallery == nil }
-        let pending = Set(imageBlocks.filter { loader.layoutState(of: $0.image) == .pending }.map(key))
+    /// What the media of a text about to be laid out is, with the pictures
+    /// loaded whose sizes the layout depends on, so it doesn't change once a
+    /// view loads them. Nil if they don't load in time, or loading them would
+    /// go past the limit.
+    private func loadMedia(of blocks: [MarkdownImageBlock], in layout: Layout) async -> MarkdownPreparedMedia? {
+        let source = layout.mediaSource
+        let media = Dictionary(blocks.flatMap(\.images).map { ($0, source.resolve($0)) }, uniquingKeysWith: { first, _ in first })
+        func items(of block: MarkdownImageBlock) -> [MarkdownMediaLayoutItem] {
+            block.images.map { image in
+                MarkdownMediaLayoutItem(image, media: media[image] ?? nil, displayScale: layout.displayScale, fontSize: layout.style.fontSize)
+            }
+        }
+        func needsSizes(_ block: MarkdownImageBlock) -> Bool {
+            MarkdownMediaArrangement.needsSizes(of: items(of: block), layout: layout.mediaLayout, width: layout.width)
+        }
 
+        let pending = Set(blocks.filter(needsSizes).flatMap { block in
+            zip(block.images, items(of: block)).compactMap { image, item in item.hasUnknownSize ? media[image] ?? nil : nil }
+        })
         if !pending.isEmpty {
-            guard imageBytesLoaded < Self.imageBytesLimit else { return nil }
-            let wait = ImageWait(remaining: pending.count)
-            let timeout = Task {
-                try? await Task.sleep(for: Self.imageLoadTimeout)
-                wait.finishAll()
-            }
-            await withCheckedContinuation { continuation in
-                wait.continuation = continuation
-                for key in pending {
-                    store.load(key, using: loader.load, for: wait) { wait.finishOne() }
-                }
-            }
-            timeout.cancel()
-            if layout.imageLoader == self.layout?.imageLoader {
-                imageBytesLoaded += pending.compactMap { store.asset(for: $0)?.cost }.reduce(0, +)
-            }
-            store.cancelLoads(for: wait)
+            guard pictureBytesLoaded < Self.pictureBytesLimit else { return nil }
+            let bytes = await load(pending, targetSize: source.targetSize)
+            if source == self.layout?.mediaSource { pictureBytesLoaded += bytes }
+            guard !blocks.contains(where: needsSizes) else { return nil }
         }
-
-        var states: [Int: MarkdownImageStore.LayoutState] = [:]
-        for block in imageBlocks {
-            let state = loader.layoutState(of: block.image)
-            guard state != .pending else { return nil }
-            states[block.id] = state
-        }
-        return MarkdownPreparedImages(loaderID: loader.id, states: states, displayScale: layout.displayScale)
+        return MarkdownPreparedMedia(
+            source: source, layout: layout.mediaLayout, displayScale: layout.displayScale,
+            items: Dictionary(uniqueKeysWithValues: blocks.map { ($0.id, items(of: $0)) })
+        )
     }
 
-    /// Prepared text for `request`, as a view using `imageLoader` lays it
-    /// out, which the caller adopts.
-    func takePrepared(_ request: MarkdownRenderRequest, imageLoader: MarkdownImageLoading) -> MarkdownPreparedText? {
+    /// Loads pictures until they're all done or it has taken too long, and
+    /// returns their size in memory.
+    private func load(_ media: Set<SMVMedia>, targetSize: Int) async -> Int {
+        let (loaded, continuation) = AsyncStream.makeStream(of: Int.self)
+        let loads = media.map { media in
+            Task { continuation.yield(await SMVPictures.shared.load(media, targetSize: targetSize)?.byteCount ?? 0) }
+        }
+        let timeout = Task {
+            try? await Task.sleep(for: Self.pictureLoadTimeout)
+            continuation.finish()
+        }
+        var bytes = 0
+        var remaining = loads.count
+        for await size in loaded {
+            bytes += size
+            remaining -= 1
+            if remaining == 0 { break }
+        }
+        timeout.cancel()
+        loads.forEach { $0.cancel() }
+        return bytes
+    }
+
+    /// Prepared text for `request`, as a view with this media source and
+    /// layout lays it out, which the caller adopts.
+    func takePrepared(_ request: MarkdownRenderRequest, mediaSource: MarkdownMediaSource, mediaLayout: AnyMarkdownMediaLayout) -> MarkdownPreparedText? {
         guard let entry = prepared[request.text], entry.request == request,
-              entry.images.map({ $0.loaderID == imageLoader.id }) ?? true else { return nil }
+              entry.media.map({ $0.source == mediaSource && $0.layout == mediaLayout }) ?? true else { return nil }
         prepared[request.text] = nil
         preparedLength -= request.text.utf16.count
         // Room for text the limit held back.
@@ -374,27 +383,6 @@ final class MarkdownPrefetcher {
         reusableOrder.removeAll { $0 == request }
         reusableLength -= request.text.utf16.count
         return view
-    }
-}
-
-/// Waits for a text's image loads, as the owner of those loads.
-@MainActor
-private final class ImageWait {
-    var remaining: Int
-    var continuation: CheckedContinuation<Void, Never>?
-
-    init(remaining: Int) {
-        self.remaining = remaining
-    }
-
-    func finishOne() {
-        remaining -= 1
-        if remaining <= 0 { finishAll() }
-    }
-
-    func finishAll() {
-        continuation?.resume()
-        continuation = nil
     }
 }
 #endif

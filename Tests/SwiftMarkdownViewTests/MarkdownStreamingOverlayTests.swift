@@ -1,4 +1,5 @@
 #if !os(macOS)
+import SwiftMediaViewer
 import SwiftUI
 import Testing
 import UIKit
@@ -110,15 +111,16 @@ struct MarkdownStreamingOverlayTests {
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 800))
         let view = makeView()
         window.addSubview(view)
-        view.imageLoader = MarkdownImageLoading(id: UUID().uuidString) { _ in
-            try? await Task.sleep(for: .milliseconds(300))
+        SMVImageSources.register(scheme: "streaming-test") { _, _ in
+            try await Task.sleep(for: .milliseconds(300))
             return tallImage
         }
-        let markdown = "Intro.\n\n![tall](test://tall.png)\n\n# Heading\n\nA paragraph after the image."
+        view.mediaSource = MarkdownMediaSource(id: 0, targetSize: 1000) { SMVMedia(URL(string: $0.source)!) }
+        let markdown = "Intro.\n\n![tall](streaming-test://host/tall.png)\n\n# Heading\n\nA paragraph after the image."
         await show(markdown, in: view)
         // The reply streams on while the image loads.
         await show(markdown + "\n\nText streams in after the image.", in: view)
-        let imageView = try #require(overlay(MarkdownImageView.self, in: view))
+        let imageView = try #require(overlay(SMVMediaTileView.self, in: view))
         let placeholderHeight = imageView.frame.height
 
         for _ in 0..<50 where imageView.frame.height == placeholderHeight {
