@@ -5,7 +5,7 @@ import UIKit
 /// reserves for it, so wide tables scroll instead of truncating. Each column
 /// is a selectable text view; row stripes are plain colored views.
 final class MarkdownTableView: UIScrollView {
-    private let contentView = UIView()
+    let contentView = UIView()
     private var stripeViews: [UIView] = []
     private var columnViews: [UITextView] = []
     private let headerSeparator = UIView()

@@ -113,6 +113,7 @@ public struct MarkdownTableBlock: Sendable {
     public let id: Int
     public let range: NSRange
     public let content: String
+    var mediaCells: [MarkdownTableMedia] = []
     public let headerCharacterCount: Int
     /// Pre-measured cells drawn by the iOS table view; `nil` on macOS, where
     /// the table is laid out inline with `NSTextTable`.
@@ -522,6 +523,7 @@ public struct MarkdownRenderer: Sendable {
                         columnWidthLimits: rendered.tableColumnWidthLimits
                     )
                 )
+                tableBlocks[tableBlocks.count - 1].mediaCells = rendered.tableMedia
             }
 
             imageBlocks += rendered.imageBlocks.map { block in
@@ -605,6 +607,7 @@ public struct MarkdownRenderer: Sendable {
             return MarkdownRenderedSegment(
                 attributedString: tableResult.attributedString,
                 tableHeaderCharacterCount: tableResult.headerCharacterCount,
+                tableMedia: tableResult.mediaCells,
                 tableLayout: tableResult.layout,
                 tableColumnWidthLimits: tableResult.columnWidthLimits
             )
@@ -947,6 +950,7 @@ public struct MarkdownRenderer: Sendable {
         let headerCharacterCount: Int
         var layout: MarkdownTableLayout?
         var columnWidthLimits: [ClosedRange<CGFloat>] = []
+        var mediaCells: [MarkdownTableMedia] = []
     }
 
     private nonisolated func renderedTableResult(
@@ -962,46 +966,47 @@ public struct MarkdownRenderer: Sendable {
             )
         }
 
-        let paddedHeaders = headers + Array(repeating: "", count: max(0, columnCount - headers.count))
-        let paddedRows = rows.map { row in
-            row + Array(repeating: "", count: max(0, columnCount - row.count))
+        let headerFont = PlatformFont.systemFont(ofSize: bodyFontSize, weight: .semibold)
+        let cellFont = bodyFont()
+        var mediaCells: [MarkdownTableMedia] = []
+        let cells = ([headers] + rows).enumerated().map { row, values in
+            (0..<columnCount).map { column in
+                let text = column < values.count ? values[column] : ""
+                if let media = MarkdownTableMedia(text, row: row, column: column) {
+                    mediaCells.append(media)
+                    return media.placeholder
+                }
+                let font = row == 0 ? headerFont : cellFont
+                let content = styledTableCell(text, font: font, isHeader: row == 0)
+                #if !os(macOS)
+                // The column text view needs a paragraph to space even an empty cell.
+                if content.length == 0 {
+                    content.append(NSAttributedString(string: " ", attributes: [.font: font]))
+                }
+                #endif
+                return content
+            }
         }
 
         #if os(macOS)
-        return renderedTableResultMac(
-            paddedHeaders: paddedHeaders,
-            paddedRows: paddedRows,
-            columnCount: columnCount,
-            blockID: blockID
-        )
+        return renderedTableResultMac(rows: cells, mediaCells: mediaCells, blockID: blockID)
         #else
-        return renderedTableResultScrollable(
-            paddedHeaders: paddedHeaders,
-            paddedRows: paddedRows,
-            columnCount: columnCount,
-            blockID: blockID
-        )
+        return renderedTableResultScrollable(rows: cells, mediaCells: mediaCells, blockID: blockID)
         #endif
     }
 
     #if os(macOS)
     private nonisolated func renderedTableResultMac(
-        paddedHeaders: [String],
-        paddedRows: [[String]],
-        columnCount: Int,
+        rows: [[NSMutableAttributedString]],
+        mediaCells: [MarkdownTableMedia],
         blockID: Int
     ) -> RenderedTableResult {
+        var mediaCells = mediaCells
         let table = NSTextTable()
-        table.numberOfColumns = columnCount
+        table.numberOfColumns = rows[0].count
         table.setContentWidth(100, type: .percentageValueType)
         table.hidesEmptyCells = false
         table.collapsesBorders = true
-
-        let headerFont = PlatformFont.systemFont(ofSize: bodyFontSize, weight: .semibold)
-        let cellFont = bodyFont()
-
-        let rows = [paddedHeaders.map { styledTableCell($0, font: headerFont, isHeader: true) }]
-            + paddedRows.map { row in row.map { styledTableCell($0, font: cellFont, isHeader: false) } }
 
         // Columns get absolute widths when MarkdownPlainTextView fits the table
         // to its width; until then they share it evenly.
@@ -1013,6 +1018,11 @@ public struct MarkdownRenderer: Sendable {
             }
         }
 
+        for cell in mediaCells {
+            let limits = columnWidthLimits[cell.column]
+            columnWidthLimits[cell.column] = max(96, limits.lowerBound)...max(220, limits.upperBound)
+        }
+        var nextMedia = 0
         let alternateRowColor = codeBlockBackground
         let output = NSMutableAttributedString()
 
@@ -1040,6 +1050,12 @@ public struct MarkdownRenderer: Sendable {
             style.textBlocks = [block]
             style.lineSpacing = 2
             style.lineBreakMode = .byWordWrapping
+            if nextMedia < mediaCells.count, mediaCells[nextMedia].row == row, mediaCells[nextMedia].column == col {
+                mediaCells[nextMedia].offset = output.length
+                style.minimumLineHeight = mediaCells[nextMedia].height
+                style.lineBreakMode = .byClipping
+                nextMedia += 1
+            }
 
             content.addAttributes([
                 .paragraphStyle: style,
@@ -1059,11 +1075,12 @@ public struct MarkdownRenderer: Sendable {
             return content
         }
 
-        var headerCharCount = 0
-        for (col, header) in paddedHeaders.enumerated() {
+        let headerFont = PlatformFont.systemFont(ofSize: bodyFontSize, weight: .semibold)
+        let cellFont = bodyFont()
+        for col in rows[0].indices {
             output.append(makeCellString(row: 0, col: col, content: rows[0][col], font: headerFont))
-            headerCharCount += header.count + 1
         }
+        let headerCharCount = output.length
 
         for (rowIdx, row) in rows.enumerated().dropFirst() {
             for (col, cell) in row.enumerated() {
@@ -1074,7 +1091,8 @@ public struct MarkdownRenderer: Sendable {
         return RenderedTableResult(
             attributedString: output,
             headerCharacterCount: headerCharCount,
-            columnWidthLimits: columnWidthLimits
+            columnWidthLimits: columnWidthLimits,
+            mediaCells: mediaCells
         )
     }
     #endif
@@ -1085,29 +1103,15 @@ public struct MarkdownRenderer: Sendable {
     // table, and MarkdownContainerView overlays a horizontally scrolling
     // MarkdownTableView there that draws the pre-measured cells.
     private nonisolated func renderedTableResultScrollable(
-        paddedHeaders: [String],
-        paddedRows: [[String]],
-        columnCount: Int,
+        rows: [[NSMutableAttributedString]],
+        mediaCells: [MarkdownTableMedia],
         blockID: Int
     ) -> RenderedTableResult {
-        let headerFont = PlatformFont.systemFont(ofSize: bodyFontSize, weight: .semibold)
-        let cellFont = bodyFont()
-
+        var mediaCells = mediaCells
+        let columnCount = rows[0].count
         let cellStyle = NSMutableParagraphStyle()
         cellStyle.lineSpacing = 2
         cellStyle.lineBreakMode = .byWordWrapping
-
-        func makeCell(_ text: String, font: PlatformFont, isHeader: Bool) -> NSAttributedString {
-            let cellContent = styledTableCell(text, font: font, isHeader: isHeader)
-            if cellContent.length == 0 {
-                cellContent.append(NSAttributedString(string: " ", attributes: [.font: font]))
-            }
-            cellContent.addAttribute(.paragraphStyle, value: cellStyle, range: cellContent.fullRange)
-            return cellContent
-        }
-
-        var rows = [paddedHeaders.map { makeCell($0, font: headerFont, isHeader: true) }]
-        rows += paddedRows.map { row in row.map { makeCell($0, font: cellFont, isHeader: false) } }
 
         // Columns grow to fit their widest cell up to a cap, past which cells
         // wrap; the table scrolls horizontally when columns exceed the width.
@@ -1115,9 +1119,14 @@ public struct MarkdownRenderer: Sendable {
         var columnWidths = [CGFloat](repeating: 0, count: columnCount)
         for row in rows {
             for (col, cell) in row.enumerated() {
+                cell.addAttribute(.paragraphStyle, value: cellStyle, range: cell.fullRange)
                 let width = min(ceil(cell.size().width), MarkdownTableLayout.maxCellTextWidth)
                 columnWidths[col] = max(columnWidths[col], width + padding.width * 2)
             }
+        }
+
+        for cell in mediaCells {
+            columnWidths[cell.column] = max(columnWidths[cell.column], MarkdownTableMedia.width + padding.width * 2)
         }
 
         // Each column is one text view: its cells are paragraphs. Lay each
@@ -1141,8 +1150,20 @@ public struct MarkdownRenderer: Sendable {
             columnTexts.append(text)
         }
 
-        let rowHeights: [CGFloat] = rows.indices.map { rowIndex in
+        var rowHeights: [CGFloat] = rows.indices.map { rowIndex in
             ceil(cellHeights.map { $0[rowIndex] }.max() ?? 0) + padding.height * 2
+        }
+
+        if !mediaCells.isEmpty {
+            for cell in mediaCells {
+                rowHeights[cell.row] = max(rowHeights[cell.row], cell.height + padding.height * 2)
+            }
+            let x = columnWidths.reduce(into: [padding.width]) { $0.append($0.last! + $1) }
+            let y = rowHeights.reduce(into: [padding.height]) { $0.append($0.last! + $1) }
+            for index in mediaCells.indices {
+                let cell = mediaCells[index]
+                mediaCells[index].origin = CGPoint(x: x[cell.column], y: y[cell.row])
+            }
         }
 
         for col in 0..<columnCount {
@@ -1158,7 +1179,8 @@ public struct MarkdownRenderer: Sendable {
         return RenderedTableResult(
             attributedString: placeholderLine(height: layout.height, attribute: .markdownTableBlockID, blockID: blockID),
             headerCharacterCount: 0,
-            layout: layout
+            layout: layout,
+            mediaCells: mediaCells
         )
     }
 

@@ -183,6 +183,7 @@ struct MarkdownRenderedSegment: @unchecked Sendable {
     var hasThematicBreaks = false
     var codeLayout: MarkdownCodeLayout?
     var tableHeaderCharacterCount = 0
+    var tableMedia: [MarkdownTableMedia] = []
     var tableLayout: MarkdownTableLayout?
     var tableColumnWidthLimits: [ClosedRange<CGFloat>] = []
     var imageBlocks: [MarkdownImageBlock] = []

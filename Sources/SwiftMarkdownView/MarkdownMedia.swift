@@ -40,6 +40,8 @@ public extension View {
     ///     }
     /// ```
     ///
+    /// Embeds in a table cell of their own use the same resolver. PDFs
+    /// open in Quick Look and can supply a cover through `posterURL`.
     /// Photos and videos open in SwiftMediaViewer's viewer and page together
     /// with the others in the document, or in the whole `SMVGallery` it's in.
     /// Recordings play in place. For files only your app can read, use URLs in

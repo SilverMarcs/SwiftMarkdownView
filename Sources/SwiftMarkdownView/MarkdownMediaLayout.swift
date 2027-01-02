@@ -59,6 +59,7 @@ public struct MarkdownMediaLayoutItem: Hashable, Sendable {
     public func size(fitting size: CGSize) -> CGSize {
         let maxWidth = max(size.width, 1)
         if isUnavailable { return CGSize(width: min(labelSize.width, maxWidth), height: labelSize.height) }
+        if kind == .pdf { return CGSize(width: min(SMVDocument.maxWidth, maxWidth), height: SMVDocument.height) }
         if kind == .audio { return CGSize(width: min(SMVAudio.maxWidth, maxWidth), height: SMVAudio.height) }
         guard let naturalSize else {
             return CGSize(width: maxWidth.rounded(.down), height: max(1, min(maxWidth * 9 / 16, size.height).rounded()))
@@ -98,7 +99,7 @@ public struct MarkdownMediaGrid: MarkdownMediaLayout {
         var y: CGFloat = 0
         while frames.count < items.count {
             let rest = items[frames.count...]
-            let pictures = rest.prefix { $0.kind != .audio }.count
+            let pictures = rest.prefix { $0.kind.isVisual }.count
             let section = pictures > 1
                 ? thumbnails(pictures, width: width)
                 : [CGRect(origin: .zero, size: rest.first!.size(fitting: CGSize(width: width, height: maxHeight)))]
@@ -170,7 +171,7 @@ struct MarkdownMediaArrangement: Sendable {
 }
 
 extension MarkdownMediaLayoutItem {
-    var hasUnknownSize: Bool { kind != .audio && naturalSize == nil && !isUnavailable }
+    var hasUnknownSize: Bool { kind.isVisual && naturalSize == nil && !isUnavailable }
 
     /// An image with what's known now about the media it stands for, or nil
     /// when it stands for none.
@@ -178,11 +179,11 @@ extension MarkdownMediaLayoutItem {
     init(_ image: MarkdownImage, media: SMVMedia?, displayScale: CGFloat, fontSize: CGFloat) {
         let size = media.map(SMVPictures.shared.size(of:)) ?? .unavailable
         var naturalSize: CGSize?
-        if case .known(let pixels) = size, media?.kind != .audio {
+        if case .known(let pixels) = size, media?.kind.isVisual != false {
             let scale = max(displayScale, 1)
             naturalSize = CGSize(width: pixels.width / scale, height: pixels.height / scale)
         }
-        let isUnavailable = media?.kind != .audio && size == .unavailable
+        let isUnavailable = media?.kind.isVisual != false && size == .unavailable
         self.init(
             image: image, kind: media?.kind ?? .image, naturalSize: naturalSize, isUnavailable: isUnavailable,
             labelSize: isUnavailable

@@ -40,6 +40,7 @@ final class MarkdownContainerView: PlatformView {
             resolvedMedia.removeAll()
             updateMediaTiles()
             relayoutStaleImageBlocks()
+            if tileImages.keys.contains(where: { $0.cell != nil }) { setNeedsMediaLayout() }
         }
     }
     var mediaLayout = AnyMarkdownMediaLayout(.grid) {
@@ -64,7 +65,10 @@ final class MarkdownContainerView: PlatformView {
     private struct TileID: Hashable {
         let block: Int
         let index: Int
+        var cell: Int? = nil
     }
+
+    private var tileImages: [TileID: MarkdownImage] = [:]
 
     private var mediaTiles: [TileID: SMVMediaTileView] = [:]
     private var resolvedMedia: [MarkdownImage: SMVMedia?] = [:]
@@ -150,8 +154,8 @@ final class MarkdownContainerView: PlatformView {
             mediaSource = media.source
             mediaLayout = media.layout
             arrangements = prepared.arrangements
-            syncMediaTiles(with: prepared.document.imageBlocks)
         }
+        syncMediaTiles(with: prepared.document)
     }
 
     override var isFlipped: Bool { true }
@@ -393,7 +397,7 @@ final class MarkdownContainerView: PlatformView {
         syncTableViews(with: document.tableBlocks)
         syncCodeBlockViews(with: document.codeBlocks)
         #endif
-        syncMediaTiles(with: document.imageBlocks)
+        syncMediaTiles(with: document)
         needsMeasurement = true
         #if os(macOS)
         needsLayout = true
@@ -653,9 +657,30 @@ final class MarkdownContainerView: PlatformView {
         return MarkdownMediaArrangement(items: items, layout: mediaLayout, width: width)
     }
 
-    private func syncMediaTiles(with blocks: [MarkdownImageBlock]) {
-        let ids = blocks.flatMap { block in block.images.indices.map { TileID(block: block.id, index: $0) } }
-        for (id, tile) in mediaTiles where !ids.contains(id) {
+    private func syncMediaTiles(with document: MarkdownRenderedDocument) {
+        // Number table and standalone tiles together in document order,
+        // independently of horizontal scrolling or repeated URLs.
+        var ids: [TileID] = []
+        tileImages.removeAll(keepingCapacity: true)
+        func append(_ images: [MarkdownImage], block: Int, cell: Int? = nil) {
+            for (index, image) in images.enumerated() {
+                let id = TileID(block: block, index: index, cell: cell)
+                ids.append(id)
+                tileImages[id] = image
+            }
+        }
+        var blocks = document.imageBlocks[...]
+        for table in document.tableBlocks where !table.mediaCells.isEmpty {
+            while let block = blocks.first, block.range.location < table.range.location {
+                append(block.images, block: block.id)
+                blocks.removeFirst()
+            }
+            for (index, cell) in table.mediaCells.enumerated() {
+                append(cell.images, block: table.id, cell: index)
+            }
+        }
+        for block in blocks { append(block.images, block: block.id) }
+        for (id, tile) in mediaTiles where tileImages[id] == nil {
             tile.gallery = nil
             tile.removeFromSuperview()
             mediaTiles[id] = nil
@@ -674,9 +699,12 @@ final class MarkdownContainerView: PlatformView {
         tile.fillColor = codeBlockBackground
         tile.gallery = gallery
         tile.galleryContainer = self
-        tile.onLoad = { [weak self] in self?.relayoutStaleImageBlocks() }
+        tile.onLoad = { [weak self] in
+            if id.cell == nil { self?.relayoutStaleImageBlocks() }
+            else { self?.setNeedsMediaLayout() }
+        }
         tile.menuElements = { [weak self] in
-            guard let self, let image = image(at: id) else { return [] }
+            guard let self, let image = tileImages[id] else { return [] }
             #if os(macOS)
             return actions(.image(image)).map { $0.menuItem() }
             #else
@@ -684,27 +712,29 @@ final class MarkdownContainerView: PlatformView {
             #endif
         }
         tile.isHidden = true
+        #if os(macOS)
         addSubview(tile)
+        #else
+        if id.cell != nil {
+            tableViews[id.block]?.contentView.addSubview(tile)
+        } else {
+            addSubview(tile)
+        }
+        #endif
         mediaTiles[id] = tile
         return tile
-    }
-
-    private func image(at id: TileID) -> MarkdownImage? {
-        let images = textView.markdownLayoutManager.imageBlocks.first { $0.id == id.block }?.images
-        return images?.indices.contains(id.index) == true ? images?[id.index] : nil
     }
 
     /// Gives each tile what the document has in its place.
     private func updateMediaTiles() {
         let font = MarkdownMediaLayoutItem.labelFont(fontSize: currentRequest?.fontSize ?? 13)
-        for block in textView.markdownLayoutManager.imageBlocks {
-            for (index, image) in block.images.enumerated() {
-                guard let tile = mediaTiles[TileID(block: block.id, index: index)] else { continue }
-                tile.label = image.label
-                tile.labelFont = font
-                tile.targetSize = mediaSource.targetSize
-                tile.media = media(for: image)
-            }
+        let thumbnailSize = Int(MarkdownTableLayout.maxCellTextWidth * displayScale)
+        for (id, tile) in mediaTiles {
+            guard let image = tileImages[id] else { continue }
+            tile.label = image.label
+            tile.labelFont = font
+            tile.targetSize = id.cell == nil ? mediaSource.targetSize : min(mediaSource.targetSize, thumbnailSize)
+            tile.media = media(for: image)
         }
     }
 
@@ -754,7 +784,42 @@ final class MarkdownContainerView: PlatformView {
                 hidden.remove(id)
             }
         }
+        layoutTableMedia(hidden: &hidden)
         for id in hidden { mediaTiles[id]?.isHidden = true }
+    }
+
+    private func layoutTableMedia(hidden: inout Set<TileID>) {
+        let manager = textView.markdownLayoutManager
+        for table in manager.tableBlocks where !table.mediaCells.isEmpty {
+            for (cellIndex, cell) in table.mediaCells.enumerated() {
+                #if os(macOS)
+                let glyph = manager.glyphIndexForCharacter(at: table.range.location + cell.offset)
+                let line = manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+                let origin = textView.convert(line.origin, to: self)
+                let width = line.width
+                #else
+                guard let layout = table.layout else { continue }
+                let origin = cell.origin
+                let width = layout.columnWidths[cell.column] - MarkdownTableLayout.cellPadding.width * 2
+                #endif
+                var y = origin.y
+                for (index, height) in cell.heights.enumerated() {
+                    let id = TileID(block: table.id, index: index, cell: cellIndex)
+                    defer { y += height + MarkdownTableMedia.spacing }
+                    guard let tile = mediaTiles[id], width > 0 else { continue }
+                    var size = CGSize(width: width, height: height)
+                    if let media = tile.media, media.kind.isVisual,
+                       case .known(let pixels) = SMVPictures.shared.size(of: media) {
+                        let scale = min(width / pixels.width, height / pixels.height)
+                        size = CGSize(width: pixels.width * scale, height: pixels.height * scale)
+                    }
+                    tile.frame = CGRect(x: origin.x + (width - size.width) / 2,
+                                        y: y + (height - size.height) / 2, width: size.width, height: size.height)
+                    tile.isHidden = false
+                    hidden.remove(id)
+                }
+            }
+        }
     }
 
     // MARK: - Tables

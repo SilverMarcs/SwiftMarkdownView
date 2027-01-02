@@ -15,7 +15,7 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/raspu/Highlightr", from: "2.3.0"),
-        .package(url: "https://github.com/SilverMarcs/SwiftMediaViewer", from: "1.0.0"),
+        .package(url: "https://github.com/SilverMarcs/SwiftMediaViewer", from: "1.1.0"),
     ],
     targets: [
         .target(
